@@ -1,0 +1,24 @@
+[package]
+name = "wiresight-app"
+description = "Desktop interface and command line"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "wiresight"
+path = "src/main.rs"
+
+[dependencies]
+wiresight-core.workspace = true
+wiresight-collect.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+egui_extras = "0.38"
+# Already part of eframe's dependency tree; used to save window captures.
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[lints]
+workspace = true

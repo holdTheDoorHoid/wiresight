@@ -1,0 +1,60 @@
+//! Wiresight: see which programs are using the network, and whether any
+//! of them deserve a closer look.
+#![forbid(unsafe_code)]
+// Release builds are a window with no console behind it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod cli;
+mod format;
+mod theme;
+mod views;
+mod widgets;
+
+use std::process::ExitCode;
+
+use eframe::egui;
+use wiresight_core::APP_NAME;
+
+fn run_window(screenshots: Option<std::path::PathBuf>) -> Result<(), String> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_NAME)
+            .with_inner_size([1400.0, 860.0])
+            .with_min_inner_size([1160.0, 640.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        APP_NAME,
+        options,
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, screenshots)?))),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args().skip(1);
+    let result = match args.next().as_deref() {
+        None => run_window(None),
+        Some("--screenshots") => match args.next() {
+            Some(folder) => run_window(Some(folder.into())),
+            None => Err("--screenshots needs a folder to save into".to_owned()),
+        },
+        Some("--snapshot") => cli::text().map(|text| println!("{text}")),
+        Some("--json") => cli::json().map(|text| println!("{text}")),
+        Some(_) => Err(format!(
+            "usage: wiresight [--snapshot | --json | --screenshots <folder>]\n\n\
+             With no argument, opens the {APP_NAME} window.\n  \
+             --snapshot  print a summary of processes, sockets and findings\n  \
+             --json      print the full snapshot as JSON\n  \
+             --screenshots <folder>  save a picture of every view, then exit"
+        )),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
