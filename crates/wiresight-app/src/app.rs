@@ -73,6 +73,10 @@ pub enum SortBy {
 pub struct KeyForm {
     pub input: String,
     pub stored: bool,
+    /// Show the key in plain text instead of dots.
+    pub reveal: bool,
+    /// A key is stored and the user is typing a replacement.
+    pub replacing: bool,
     /// Result of the last save or remove: success flag and message.
     pub message: Option<(bool, String)>,
 }
@@ -143,6 +147,8 @@ impl App {
             key_form: KeyForm {
                 input: String::new(),
                 stored: wiresight_collect::virustotal::has_api_key(),
+                reveal: false,
+                replacing: false,
                 message: None,
             },
             has_icons,

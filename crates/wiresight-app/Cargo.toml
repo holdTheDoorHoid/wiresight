@@ -15,7 +15,16 @@ path = "src/main.rs"
 wiresight-core.workspace = true
 wiresight-collect.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+# Default features are off to avoid the wgpu renderer and Linux-only
+# backends; clipboard (copy and paste), links (opening URLs in the browser)
+# and accesskit (screen readers) are switched back on explicitly.
+eframe = { version = "0.38", default-features = false, features = [
+    "glow",
+    "default_fonts",
+    "clipboard",
+    "links",
+    "accesskit",
+] }
 egui_extras = "0.38"
 # Already part of eframe's dependency tree; used to save window captures.
 image = { version = "0.25", default-features = false, features = ["png"] }

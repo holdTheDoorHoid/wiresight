@@ -42,35 +42,26 @@ impl App {
                             widgets::dot(ui, theme::OK);
                             ui.label("An API key is saved in the Windows Credential Manager.");
                         });
-                        if ui.button("Remove key").clicked() {
-                            self.key_form.message = Some(match virustotal::clear_api_key() {
-                                Ok(()) => (true, "Key removed.".to_owned()),
-                                Err(e) => (false, e),
-                            });
-                            self.key_form.stored = virustotal::has_api_key();
-                        }
-                    } else {
                         ui.horizontal(|ui| {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.key_form.input)
-                                    .password(true)
-                                    .hint_text("Paste your API key")
-                                    .desired_width(360.0)
-                                    .margin(egui::Margin::symmetric(10, 7)),
-                            );
-                            let ready = !self.key_form.input.trim().is_empty();
-                            if ui.add_enabled(ready, egui::Button::new("Save key")).clicked() {
-                                self.key_form.message =
-                                    Some(match virustotal::set_api_key(&self.key_form.input) {
-                                        Ok(()) => (true, "Key saved.".to_owned()),
-                                        Err(e) => (false, e),
-                                    });
+                            if !self.key_form.replacing && ui.button("Replace key").clicked() {
+                                self.key_form.replacing = true;
+                                self.key_form.message = None;
+                            }
+                            if ui.button("Remove key").clicked() {
+                                self.key_form.message = Some(match virustotal::clear_api_key() {
+                                    Ok(()) => (true, "Key removed.".to_owned()),
+                                    Err(e) => (false, e),
+                                });
                                 self.key_form.stored = virustotal::has_api_key();
-                                if self.key_form.stored {
-                                    self.key_form.input.clear();
-                                }
+                                self.key_form.replacing = false;
+                                self.key_form.input.clear();
                             }
                         });
+                    }
+                    if !self.key_form.stored || self.key_form.replacing {
+                        self.key_entry(ui);
+                    }
+                    if !self.key_form.stored {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             ui.label(widgets::small("Create a free account at"));
@@ -139,5 +130,78 @@ impl App {
                     ));
                 });
             });
+    }
+
+    /// Text box for typing or pasting a key, with show/hide, a length
+    /// counter and Save (Enter also saves).
+    fn key_entry(&mut self, ui: &mut Ui) {
+        let form = &mut self.key_form;
+        let mut save = false;
+        ui.horizontal(|ui| {
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut form.input)
+                    .password(!form.reveal)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Paste your API key (Ctrl+V)")
+                    .desired_width(420.0)
+                    .margin(egui::Margin::symmetric(10, 7)),
+            );
+            if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                save = true;
+            }
+            let eye = if form.reveal { "Hide" } else { "Show" };
+            if ui.button(eye).clicked() {
+                form.reveal = !form.reveal;
+            }
+            let ready = !form.input.trim().is_empty();
+            if ui
+                .add_enabled(ready, egui::Button::new("Save key"))
+                .clicked()
+            {
+                save = true;
+            }
+            if form.replacing && ui.button("Cancel").clicked() {
+                form.replacing = false;
+                form.input.clear();
+            }
+        });
+
+        // Pasted keys often carry spaces, line breaks or quotes; drop them.
+        let cleaned: String = form
+            .input
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '`'))
+            .collect();
+        if cleaned != form.input {
+            form.input = cleaned;
+        }
+        let len = form.input.chars().count();
+        if len > 0 {
+            let valid = len == 64 && form.input.chars().all(|c| c.is_ascii_hexdigit());
+            let (text, color) = if valid {
+                ("64 of 64 characters - looks right".to_owned(), theme::OK)
+            } else if form.input.chars().all(|c| c.is_ascii_hexdigit()) {
+                (format!("{len} of 64 characters"), theme::WARNING)
+            } else {
+                (
+                    "Only digits 0-9 and letters a-f belong in a key".to_owned(),
+                    theme::WARNING,
+                )
+            };
+            ui.label(RichText::new(text).size(12.0).color(color));
+        }
+
+        if save && !form.input.is_empty() {
+            form.message = Some(match virustotal::set_api_key(&form.input) {
+                Ok(()) => (true, "Key saved.".to_owned()),
+                Err(e) => (false, e),
+            });
+            if matches!(form.message, Some((true, _))) {
+                form.stored = virustotal::has_api_key();
+                form.replacing = false;
+                form.reveal = false;
+                form.input.clear();
+            }
+        }
     }
 }
