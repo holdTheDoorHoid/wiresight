@@ -336,10 +336,12 @@ impl App {
             if r.in_app {
                 toast = Some(format!("{}: {}", event.rule_name, event.message));
             }
-            if r.desktop && desktop_allowed && event.severity >= popups.min_severity {
-                if popups.style.own() {
-                    pop.push(event.clone());
-                }
+            if r.desktop
+                && desktop_allowed
+                && event.severity >= popups.min_severity
+                && popups.style.own()
+            {
+                pop.push(event.clone());
             }
             if r.desktop
                 && desktop_allowed
