@@ -513,10 +513,47 @@ pub struct Config {
     /// Country codes (ISO 3166, such as `RU`) that raise
     /// [`ExternalKind::WatchedCountry`] when a program connects there.
     pub watched_countries: Vec<String>,
+    /// Ids of built-in rules this config has already been given, so a rule
+    /// added in a later version appears once and a deleted one stays gone.
+    /// Missing in files from before it existed, hence its own default.
+    #[serde(default)]
+    pub offered_defaults: Vec<u64>,
+}
+
+/// Built-in rules that existed before [`Config::offered_defaults`] did.
+const FIRST_UNTRACKED_DEFAULTS: u64 = 11;
+
+impl Config {
+    /// Add built-in rules introduced since this config was saved. Returns
+    /// whether anything changed.
+    pub fn add_new_defaults(&mut self) -> bool {
+        let before = (self.rules.len(), self.offered_defaults.len());
+        if self.offered_defaults.is_empty() {
+            self.offered_defaults = (1..=FIRST_UNTRACKED_DEFAULTS).collect();
+        }
+        for rule in Config::built_in().rules {
+            if self.offered_defaults.contains(&rule.id) {
+                continue;
+            }
+            self.offered_defaults.push(rule.id);
+            if !self.rules.iter().any(|r| r.id == rule.id) {
+                self.rules.push(rule);
+            }
+        }
+        before != (self.rules.len(), self.offered_defaults.len())
+    }
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let mut config = Self::built_in();
+        config.offered_defaults = config.rules.iter().map(|r| r.id).collect();
+        config
+    }
+}
+
+impl Config {
+    fn built_in() -> Self {
         let rule = |id, name: &str, severity, trigger, responses| AlertRule {
             id,
             name: name.to_owned(),
@@ -650,6 +687,7 @@ impl Default for Config {
             desktop_notifications: true,
             popups: Popups::default(),
             watched_countries: Vec::new(),
+            offered_defaults: Vec::new(),
         }
     }
 }
@@ -1271,6 +1309,27 @@ pub fn log_line(event: &AlertEvent) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn new_built_in_rules_reach_old_configs_once() {
+        // A config saved before rule 12 existed, with rule 3 deleted.
+        let mut old = Config::default();
+        old.rules.retain(|r| r.id <= 11 && r.id != 3);
+        old.offered_defaults.clear();
+        assert!(old.add_new_defaults());
+        assert!(old.rules.iter().any(|r| r.id == 12));
+        assert!(
+            !old.rules.iter().any(|r| r.id == 3),
+            "deleted rule came back"
+        );
+        // Deleting the new rule sticks.
+        old.rules.retain(|r| r.id != 12);
+        assert!(!old.add_new_defaults());
+        assert!(!old.rules.iter().any(|r| r.id == 12));
+        // A fresh config needs nothing.
+        assert!(!Config::default().add_new_defaults());
+    }
+
     use super::*;
     use std::net::SocketAddr;
     use wiresight_core::{

@@ -183,6 +183,7 @@ impl Prefs {
         if !self.connection_columns.contains(&ConnCol::Program) {
             self.connection_columns.insert(0, ConnCol::Program);
         }
+        self.alerts.add_new_defaults();
         self
     }
 
