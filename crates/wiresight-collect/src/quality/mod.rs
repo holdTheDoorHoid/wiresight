@@ -1,9 +1,61 @@
-//! Internet connection quality: scheduled latency, loss, DNS and speed
-//! tests, their history, and what they say about the connection.
+//! Internet connection quality: scheduled latency, loss, path, DNS and
+//! speed tests, their history, and what they say about the connection.
+//!
+//! Nothing here sends a packet until the user turns scheduled tests on or
+//! asks for a test. The pieces:
+//!
+//! - [`stats`]: summary statistics of a set of round-trip times.
+//! - [`probe`]: ping series and route tracing (ICMP, no administrator
+//!   rights needed).
+//! - [`dns`]: DNS packets built and parsed here, and the resolver
+//!   benchmark.
+//! - [`speed`]: HTTPS download and upload test with latency under load.
+//! - [`history`]: results on disk, append-only with retention and a size
+//!   cap.
+//! - [`analysis`]: averages, plan share, congestion heatmaps and dips,
+//!   outages, DNS ranking, plain-language summary.
+//! - [`schedule`]: when to run what, as pure functions.
+//! - [`service`]: the background thread that ties it together.
 
-use serde::{Deserialize, Serialize};
+pub mod analysis;
+mod config;
+pub mod dns;
+pub mod history;
+pub mod probe;
+#[cfg(test)]
+mod sample;
+pub mod schedule;
+mod service;
+pub mod speed;
+pub mod stats;
+pub mod time;
 
-/// Connection quality settings. Saved with the app's preferences.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Config {}
+pub use config::{
+    ActiveHours, Config, DnsConfig, LatencyConfig, PathConfig, Plan, Resolver, SpeedConfig,
+    SpeedServer, Target, TargetKind,
+};
+pub use history::{
+    DnsRecord, Hop, HopRole, LatencyRecord, PathRecord, Record, ResolverResult, Role, SpeedRecord,
+    TargetResult, Test,
+};
+pub use schedule::{SkipReason, TestKind};
+pub use service::{EventEntry, Live, NextRun, Progress, QualityEvent, Service, Status, TestPlan};
+pub use stats::Latency;
+
+/// A random number from the operating system's random source (through
+/// the standard library's hash seeds) mixed with a counter and the clock.
+/// Good enough for DNS query IDs, made-up names and schedule jitter; not
+/// for secrets.
+pub(crate) fn random_u64() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    hasher.write_u128(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos()),
+    );
+    hasher.finish()
+}
