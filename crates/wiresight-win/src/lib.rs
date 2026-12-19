@@ -21,6 +21,7 @@ mod process;
 mod services;
 #[cfg(windows)]
 mod signature;
+pub mod wfp;
 #[cfg(windows)]
 mod wide;
 

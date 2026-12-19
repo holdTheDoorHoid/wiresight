@@ -47,12 +47,17 @@ fn main() -> ExitCode {
         },
         Some("--snapshot") => cli::text().map(|text| println!("{text}")),
         Some("--json") => cli::json().map(|text| println!("{text}")),
+        Some("--firewall-off") => {
+            wiresight_collect::firewall::emergency_off().map(|text| println!("{text}"))
+        }
         Some(_) => Err(format!(
-            "usage: wiresight [--snapshot | --json | --screenshots <folder>]\n\n\
+            "usage: wiresight [--snapshot | --json | --screenshots <folder> | --firewall-off]\n\n\
              With no argument, opens the {APP_NAME} window.\n  \
              --snapshot  print a summary of processes, sockets and findings\n  \
              --json      print the full snapshot as JSON\n  \
-             --screenshots <folder>  save a picture of every view, then exit"
+             --screenshots <folder>  save a picture of every view, then exit\n  \
+             --firewall-off  remove every Wiresight firewall rule from Windows\n                  \
+             (run as administrator)"
         )),
     };
     match result {
