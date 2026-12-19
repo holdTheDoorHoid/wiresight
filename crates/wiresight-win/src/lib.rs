@@ -6,6 +6,8 @@
 //! and exposes a safe function that takes and returns ordinary Rust values.
 
 #[cfg(windows)]
+mod adapters;
+#[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
 mod dns;
@@ -15,6 +17,8 @@ mod elevation;
 mod etw;
 #[cfg(windows)]
 mod icmp;
+#[cfg(windows)]
+mod neighbors;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
@@ -41,6 +45,8 @@ pub enum Error {
 }
 
 #[cfg(windows)]
+pub use adapters::{AdapterAddress, AdapterInfo, list_adapters};
+#[cfg(windows)]
 pub use credentials::{delete_secret, read_secret, write_secret};
 #[cfg(windows)]
 pub use dns::{init_com_security, names_from_cache, reverse_lookup};
@@ -50,6 +56,11 @@ pub use elevation::{is_elevated, run_elevated};
 pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
+#[cfg(windows)]
+pub use neighbors::{
+    Neighbor, NeighborState, arp_request, neighbor_table, set_multicast_interface_v4,
+    set_multicast_interface_v6,
+};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]
@@ -147,6 +158,72 @@ mod fallback {
         pub sent: u64,
         pub received: u64,
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct AdapterAddress {
+        pub ip: std::net::IpAddr,
+        pub prefix_len: u8,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct AdapterInfo {
+        pub index: u32,
+        pub ipv6_index: u32,
+        pub name: String,
+        pub description: String,
+        pub mac: Option<[u8; 6]>,
+        pub up: bool,
+        pub if_type: u32,
+        pub mtu: u32,
+        pub speed_bps: u64,
+        pub addresses: Vec<AdapterAddress>,
+        pub gateways: Vec<std::net::IpAddr>,
+        pub dns_servers: Vec<std::net::IpAddr>,
+        pub dns_suffix: String,
+        pub dhcp_server: Option<std::net::IpAddr>,
+    }
+    pub fn list_adapters() -> Result<Vec<AdapterInfo>, Error> {
+        Err(Error::Unsupported)
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum NeighborState {
+        Unreachable,
+        Incomplete,
+        Probe,
+        Delay,
+        Stale,
+        Reachable,
+        Permanent,
+        Other(i32),
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct Neighbor {
+        pub ip: std::net::IpAddr,
+        pub mac: Option<[u8; 6]>,
+        pub if_index: u32,
+        pub state: NeighborState,
+        pub is_router: bool,
+    }
+    pub fn neighbor_table() -> Result<Vec<Neighbor>, Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn arp_request(
+        _target: std::net::Ipv4Addr,
+        _source: Option<std::net::Ipv4Addr>,
+    ) -> Result<[u8; 6], u32> {
+        Err(u32::MAX)
+    }
+    pub fn set_multicast_interface_v4(
+        _socket: &std::net::UdpSocket,
+        _local: std::net::Ipv4Addr,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn set_multicast_interface_v6(
+        _socket: &std::net::UdpSocket,
+        _index: u32,
+    ) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
     #[derive(Debug)]
     pub struct NetTrace;
     impl NetTrace {
