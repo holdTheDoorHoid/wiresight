@@ -54,13 +54,29 @@ pub struct Finding {
 
 /// Machine-specific locations the rules need. Supplied by the collector so
 /// this crate stays free of I/O.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Environment {
     /// Usually `C:\Windows`.
     pub system_root: PathBuf,
     /// Folders any program can write to without elevation and where software
     /// is not normally installed: temp and download folders.
     pub risky_dirs: Vec<PathBuf>,
+    /// Engines that must flag a file (malicious or suspicious) before a
+    /// warning is raised.
+    pub vt_warn_at: u32,
+    /// Engines that must call a file malicious before an alert is raised.
+    pub vt_alert_at: u32,
+}
+
+impl Default for Environment {
+    fn default() -> Self {
+        Environment {
+            system_root: PathBuf::new(),
+            risky_dirs: Vec::new(),
+            vt_warn_at: 1,
+            vt_alert_at: VT_ALERT_THRESHOLD,
+        }
+    }
 }
 
 /// Names of programs that ship with Windows and that malware commonly
@@ -191,10 +207,11 @@ pub fn evaluate(
 
     if let Some(VtLookup::Found(verdict)) = virustotal {
         let flagged = verdict.malicious + verdict.suspicious;
-        if flagged > 0 {
+        let alert = verdict.malicious >= env.vt_alert_at.max(1);
+        if alert || flagged >= env.vt_warn_at.max(1) {
             out.push(Finding {
                 rule: RuleId::VirusTotalDetections,
-                severity: if verdict.malicious >= VT_ALERT_THRESHOLD {
+                severity: if alert {
                     Severity::Alert
                 } else {
                     Severity::Warning
@@ -344,6 +361,7 @@ mod tests {
                 PathBuf::from(r"C:\Users\me\AppData\Local\Temp"),
                 PathBuf::from(r"C:\Users\me\Downloads"),
             ],
+            ..Environment::default()
         }
     }
 
@@ -363,6 +381,7 @@ mod tests {
             session_id: 1,
             io_read_per_sec: 0.0,
             io_write_per_sec: 0.0,
+            services: Vec::new(),
         }
     }
 
@@ -539,6 +558,18 @@ mod tests {
         assert!(f[0].title.contains("14"));
 
         assert!(evaluate(&p, &signed("X"), &[], Some(&VtLookup::NotFound), &env()).is_empty());
+
+        // Thresholds come from the user's settings.
+        let strict = Environment {
+            vt_warn_at: 3,
+            vt_alert_at: 10,
+            ..env()
+        };
+        assert!(evaluate(&p, &signed("X"), &[], Some(&verdict(2, 0)), &strict).is_empty());
+        let f = evaluate(&p, &signed("X"), &[], Some(&verdict(4, 0)), &strict);
+        assert_eq!(f[0].severity, Severity::Warning);
+        let f = evaluate(&p, &signed("X"), &[], Some(&verdict(10, 0)), &strict);
+        assert_eq!(f[0].severity, Severity::Alert);
     }
 
     #[test]

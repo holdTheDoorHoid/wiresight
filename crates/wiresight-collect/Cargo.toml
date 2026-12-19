@@ -11,6 +11,8 @@ publish.workspace = true
 wiresight-core.workspace = true
 wiresight-win.workspace = true
 thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 sysinfo = { version = "0.40", default-features = false, features = ["network"] }
 netstat2 = "0.11"
 sha2 = "0.11"

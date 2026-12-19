@@ -37,11 +37,39 @@ pub fn has_api_key() -> bool {
     matches!(wiresight_win::read_secret(KEY_TARGET), Ok(Some(_)))
 }
 
-fn api_key() -> Result<String, String> {
+fn api_key() -> Result<String, LookupError> {
     match wiresight_win::read_secret(KEY_TARGET) {
         Ok(Some(key)) => Ok(key),
-        Ok(None) => Err("Add your VirusTotal API key in Settings first.".into()),
-        Err(e) => Err(format!("Could not read the stored API key: {e}")),
+        Ok(None) => Err(LookupError::NoKey),
+        Err(e) => Err(LookupError::Other(format!(
+            "Could not read the stored API key: {e}"
+        ))),
+    }
+}
+
+/// Why a lookup did not produce an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LookupError {
+    NoKey,
+    /// VirusTotal refused the key (HTTP 401 or 403).
+    BadKey,
+    /// Too many requests (HTTP 429).
+    RateLimited,
+    Other(String),
+}
+
+impl std::fmt::Display for LookupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LookupError::NoKey => f.write_str("Add your VirusTotal API key in Settings first."),
+            LookupError::BadKey => {
+                f.write_str("VirusTotal rejected the API key. Check it in Settings.")
+            }
+            LookupError::RateLimited => f.write_str(
+                "VirusTotal request limit reached (free keys allow 4 a minute, 500 a day).",
+            ),
+            LookupError::Other(text) => f.write_str(text),
+        }
     }
 }
 
@@ -81,8 +109,8 @@ impl Client {
     }
 
     /// Ask VirusTotal what it knows about the file with this SHA-256.
-    pub fn lookup(&self, sha256: &str) -> Result<VtLookup, String> {
-        let url = report_url(sha256).map_err(|e| e.to_string())?;
+    pub fn lookup(&self, sha256: &str) -> Result<VtLookup, LookupError> {
+        let url = report_url(sha256).map_err(|e| LookupError::Other(e.to_string()))?;
         let key = api_key()?;
         let mut response = self
             .agent
@@ -90,7 +118,7 @@ impl Client {
             .header("x-apikey", &key)
             .header("accept", "application/json")
             .call()
-            .map_err(|e| format!("Could not reach VirusTotal: {e}"))?;
+            .map_err(|e| LookupError::Other(format!("Could not reach VirusTotal: {e}")))?;
         match response.status().as_u16() {
             200 => {
                 let body = response
@@ -98,19 +126,19 @@ impl Client {
                     .with_config()
                     .limit(MAX_REPORT_BYTES)
                     .read_to_string()
-                    .map_err(|e| format!("Could not read VirusTotal's reply: {e}"))?;
+                    .map_err(|e| {
+                        LookupError::Other(format!("Could not read VirusTotal's reply: {e}"))
+                    })?;
                 parse_report(&body)
                     .map(VtLookup::Found)
-                    .map_err(|e| e.to_string())
+                    .map_err(|e| LookupError::Other(e.to_string()))
             }
             404 => Ok(VtLookup::NotFound),
-            401 | 403 => Err("VirusTotal rejected the API key. Check it in Settings.".into()),
-            429 => Err(
-                "VirusTotal request limit reached (free keys allow 4 a minute, 500 a day). \
-                 Try again shortly."
-                    .into(),
-            ),
-            code => Err(format!("VirusTotal answered with HTTP {code}.")),
+            401 | 403 => Err(LookupError::BadKey),
+            429 => Err(LookupError::RateLimited),
+            code => Err(LookupError::Other(format!(
+                "VirusTotal answered with HTTP {code}."
+            ))),
         }
     }
 }

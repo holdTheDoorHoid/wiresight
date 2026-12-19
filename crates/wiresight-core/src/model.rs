@@ -232,6 +232,110 @@ pub struct ProcessInfo {
     /// Bytes per second read and written through file and device handles.
     pub io_read_per_sec: f64,
     pub io_write_per_sec: f64,
+    /// Windows services hosted by this process, for example inside svchost.
+    pub services: Vec<Service>,
+}
+
+/// A running Windows service.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Service {
+    /// Short name, for example `Dnscache`.
+    pub name: String,
+    /// Name shown in the Services console, for example `DNS Client`.
+    pub display_name: String,
+}
+
+/// Network bytes moved by a process, a connection or a remote host, measured
+/// by the traffic trace. Totals count from when the app started watching.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+pub struct Traffic {
+    pub down_per_sec: f64,
+    pub up_per_sec: f64,
+    pub total_down: u64,
+    pub total_up: u64,
+}
+
+impl Traffic {
+    /// Download plus upload rate.
+    pub fn rate(&self) -> f64 {
+        self.down_per_sec + self.up_per_sec
+    }
+
+    /// Download plus upload total.
+    pub fn total(&self) -> u64 {
+        self.total_down + self.total_up
+    }
+
+    pub fn add(&mut self, other: &Traffic) {
+        self.down_per_sec += other.down_per_sec;
+        self.up_per_sec += other.up_per_sec;
+        self.total_down += other.total_down;
+        self.total_up += other.total_up;
+    }
+}
+
+/// Extra facts about one entry of [`Snapshot::sockets`], at the same index.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct SocketInfo {
+    /// Seconds since the Unix epoch when this socket was first seen.
+    pub first_seen: u64,
+    /// Name of the remote address, when known.
+    pub host: Option<String>,
+    /// `None` when per-connection traffic cannot be measured.
+    pub traffic: Option<Traffic>,
+}
+
+/// Whether per-program traffic is being measured.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrafficSource {
+    /// The traffic trace is running.
+    Measuring,
+    /// It is not; the text says why.
+    Unavailable { reason: String },
+}
+
+impl Default for TrafficSource {
+    fn default() -> Self {
+        TrafficSource::Unavailable {
+            reason: "not started".into(),
+        }
+    }
+}
+
+impl TrafficSource {
+    pub fn is_measuring(&self) -> bool {
+        matches!(self, TrafficSource::Measuring)
+    }
+}
+
+/// One network adapter.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Adapter {
+    pub name: String,
+    pub down_per_sec: f64,
+    pub up_per_sec: f64,
+    /// Bytes since the adapter came up.
+    pub total_down: u64,
+    pub total_up: u64,
+    pub addresses: Vec<IpAddr>,
+    pub mac: String,
+    /// Included in the machine-wide rate (loopback and duplicate filter
+    /// views are not).
+    pub counted: bool,
+}
+
+/// Everything this machine is talking to at one remote address.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RemoteHost {
+    pub ip: IpAddr,
+    pub host: Option<String>,
+    pub scope: AddrScope,
+    /// Open connections to this address right now.
+    pub connections: usize,
+    /// Names of the programs talking to it.
+    pub programs: Vec<String>,
+    /// `None` when traffic cannot be measured.
+    pub traffic: Option<Traffic>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -242,6 +346,8 @@ pub struct ProcessEntry {
     pub findings: Vec<Finding>,
     /// Indexes into [`Snapshot::sockets`].
     pub sockets: Vec<usize>,
+    /// `None` when per-program traffic cannot be measured.
+    pub traffic: Option<Traffic>,
 }
 
 impl ProcessEntry {
@@ -264,12 +370,25 @@ pub struct Snapshot {
     pub taken_at: u64,
     pub processes: Vec<ProcessEntry>,
     pub sockets: Vec<Socket>,
+    /// Same length and order as `sockets`.
+    pub socket_info: Vec<SocketInfo>,
     pub net: NetRate,
+    pub traffic_source: TrafficSource,
+    pub adapters: Vec<Adapter>,
+    /// Remote addresses with open connections or recent traffic, busiest
+    /// first.
+    pub remote_hosts: Vec<RemoteHost>,
+    /// The app runs with administrator rights.
+    pub elevated: bool,
 }
 
 impl Snapshot {
     pub fn process(&self, pid: u32) -> Option<&ProcessEntry> {
         self.processes.iter().find(|p| p.info.pid == pid)
+    }
+
+    pub fn socket_info(&self, index: usize) -> Option<&SocketInfo> {
+        self.socket_info.get(index)
     }
 
     pub fn count_at_least(&self, severity: Severity) -> usize {

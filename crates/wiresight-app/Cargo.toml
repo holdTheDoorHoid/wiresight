@@ -14,6 +14,7 @@ path = "src/main.rs"
 [dependencies]
 wiresight-core.workspace = true
 wiresight-collect.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 # Default features are off to avoid the wgpu renderer and Linux-only
 # backends; clipboard (copy and paste), links (opening URLs in the browser)

@@ -1,19 +1,22 @@
-//! Processes: a sortable table of everything running, and the detail panel.
+//! Processes: a table of everything running, with columns the user picks,
+//! and the detail panel.
 
 use std::cmp::Ordering;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
-use egui_extras::{Column, TableBuilder};
+use egui_extras::TableBuilder;
 use wiresight_core::vt::permalink;
-use wiresight_core::{ProcessEntry, SignatureStatus, VtLookup, VtState};
+use wiresight_core::{
+    AddrScope, ProcessEntry, SignatureStatus, Snapshot, TcpState, Traffic, VtLookup, VtState,
+};
 
-use crate::app::{App, SortBy};
+use crate::app::App;
+use crate::columns::{ProcCol, TableColumn};
 use crate::format;
 use crate::theme::{self, FAINT, MUTED, icon};
+use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets;
-
-const ROW_HEIGHT: f32 = 30.0;
 
 fn publisher_text(signature: &SignatureStatus) -> RichText {
     let text = RichText::new(signature.short_label());
@@ -46,54 +49,235 @@ fn matches(process: &ProcessEntry, needle: &str) -> bool {
             .exe
             .as_deref()
             .is_some_and(|p| p.to_string_lossy().to_lowercase().contains(needle))
+        || info.services.iter().any(|s| {
+            s.name.to_lowercase().contains(needle) || s.display_name.to_lowercase().contains(needle)
+        })
 }
 
-fn compare(a: &ProcessEntry, b: &ProcessEntry, by: SortBy) -> Ordering {
-    match by {
-        SortBy::Attention => a
+/// A process with the counts its columns need.
+pub(crate) struct Row<'a> {
+    pub process: &'a ProcessEntry,
+    /// Established connections to other machines.
+    pub connections: usize,
+    /// Ports open for incoming connections.
+    pub listening: usize,
+}
+
+impl<'a> Row<'a> {
+    pub fn new(process: &'a ProcessEntry, snapshot: &Snapshot) -> Self {
+        let mut connections = 0;
+        let mut listening = 0;
+        for &i in &process.sockets {
+            let socket = &snapshot.sockets[i];
+            if socket.state == Some(TcpState::Established) && socket.leaves_machine() {
+                connections += 1;
+            }
+            if socket.is_listener() {
+                listening += 1;
+            }
+        }
+        Row {
+            process,
+            connections,
+            listening,
+        }
+    }
+
+    fn traffic(&self) -> Traffic {
+        self.process.traffic.unwrap_or_default()
+    }
+}
+
+/// VirusTotal result as a number for sorting: engines flagging the file,
+/// or below zero when there is no answer.
+fn vt_score(state: &VtState) -> i64 {
+    match state {
+        VtState::Done(VtLookup::Found(v)) => i64::from(v.malicious + v.suspicious),
+        VtState::Done(VtLookup::NotFound) => -1,
+        VtState::Queued | VtState::Checking => -2,
+        VtState::Failed(_) => -3,
+        VtState::NotChecked => -4,
+    }
+}
+
+fn vt_text(state: &VtState) -> RichText {
+    match state {
+        VtState::NotChecked => RichText::new("–").color(FAINT),
+        VtState::Queued => RichText::new("Queued").color(FAINT),
+        VtState::Checking => RichText::new("Checking…").color(MUTED),
+        VtState::Failed(_) => RichText::new("Error").color(theme::WARNING),
+        VtState::Done(VtLookup::NotFound) => RichText::new("Unknown").color(MUTED),
+        VtState::Done(VtLookup::Found(v)) => {
+            let flagged = v.malicious + v.suspicious;
+            let color = match flagged {
+                0 => theme::OK,
+                1 | 2 => theme::WARNING,
+                _ => theme::ALERT,
+            };
+            RichText::new(format!("{flagged} / {}", v.engines())).color(color)
+        }
+    }
+}
+
+fn compare(a: &Row, b: &Row, col: ProcCol) -> Ordering {
+    let (x, y) = (&a.process.info, &b.process.info);
+    match col {
+        ProcCol::Status => a
+            .process
             .worst()
-            .cmp(&b.worst())
-            .then(a.sockets.len().cmp(&b.sockets.len())),
-        SortBy::Name => b.info.name.to_lowercase().cmp(&a.info.name.to_lowercase()),
-        SortBy::Pid => a.info.pid.cmp(&b.info.pid),
-        SortBy::Publisher => b
-            .image
-            .signature
-            .short_label()
-            .to_lowercase()
-            .cmp(&a.image.signature.short_label().to_lowercase()),
-        SortBy::Cpu => a.info.cpu_percent.total_cmp(&b.info.cpu_percent),
-        SortBy::Memory => a.info.memory_bytes.cmp(&b.info.memory_bytes),
-        SortBy::Connections => a.sockets.len().cmp(&b.sockets.len()),
-        SortBy::User => b.info.user.cmp(&a.info.user),
+            .cmp(&b.process.worst())
+            .then(a.process.sockets.len().cmp(&b.process.sockets.len())),
+        ProcCol::Name => text_cmp(&x.name, &y.name),
+        ProcCol::Pid => x.pid.cmp(&y.pid),
+        ProcCol::ParentPid => x.parent_pid.cmp(&y.parent_pid),
+        ProcCol::Publisher => text_cmp(
+            a.process.image.signature.short_label(),
+            b.process.image.signature.short_label(),
+        ),
+        ProcCol::Cpu => x.cpu_percent.total_cmp(&y.cpu_percent),
+        ProcCol::Memory => x.memory_bytes.cmp(&y.memory_bytes),
+        ProcCol::PrivateBytes => x.private_bytes.cmp(&y.private_bytes),
+        ProcCol::Threads => x.threads.cmp(&y.threads),
+        ProcCol::Handles => x.handles.cmp(&y.handles),
+        ProcCol::DiskRead => x.io_read_per_sec.total_cmp(&y.io_read_per_sec),
+        ProcCol::DiskWrite => x.io_write_per_sec.total_cmp(&y.io_write_per_sec),
+        ProcCol::NetDown => a
+            .traffic()
+            .down_per_sec
+            .total_cmp(&b.traffic().down_per_sec),
+        ProcCol::NetUp => a.traffic().up_per_sec.total_cmp(&b.traffic().up_per_sec),
+        ProcCol::NetRate => a.traffic().rate().total_cmp(&b.traffic().rate()),
+        ProcCol::TotalDown => a.traffic().total_down.cmp(&b.traffic().total_down),
+        ProcCol::TotalUp => a.traffic().total_up.cmp(&b.traffic().total_up),
+        ProcCol::NetTotal => a.traffic().total().cmp(&b.traffic().total()),
+        ProcCol::Connections => a.connections.cmp(&b.connections),
+        ProcCol::Listening => a.listening.cmp(&b.listening),
+        ProcCol::Sockets => a.process.sockets.len().cmp(&b.process.sockets.len()),
+        ProcCol::User => text_cmp(
+            x.user.as_deref().unwrap_or(""),
+            y.user.as_deref().unwrap_or(""),
+        ),
+        ProcCol::Session => x.session_id.cmp(&y.session_id),
+        // Running for longer means started earlier.
+        ProcCol::Running => y.start_time.cmp(&x.start_time),
+        ProcCol::Services => text_cmp(&services_text(a.process), &services_text(b.process)),
+        ProcCol::Path => x.exe.cmp(&y.exe),
+        ProcCol::VirusTotal => {
+            vt_score(&a.process.virustotal).cmp(&vt_score(&b.process.virustotal))
+        }
     }
 }
 
-/// Column heading that sorts the table when clicked.
-fn sort_header(ui: &mut Ui, label: &str, by: SortBy, sort: &mut (SortBy, bool)) {
-    let active = sort.0 == by;
-    let arrow = match (active, sort.1) {
-        (false, _) => "",
-        (true, true) => "  ▾",
-        (true, false) => "  ▴",
-    };
-    let text = RichText::new(format!("{label}{arrow}"))
-        .size(12.0)
-        .family(theme::semibold())
-        .color(if active { theme::TEXT } else { MUTED });
-    let response = ui
-        .add(
-            egui::Label::new(text)
-                .selectable(false)
-                .sense(Sense::click()),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.clicked() {
-        *sort = if active { (by, !sort.1) } else { (by, true) };
+fn services_text(process: &ProcessEntry) -> String {
+    process
+        .info
+        .services
+        .iter()
+        .map(|s| s.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn count_text(n: usize) -> RichText {
+    if n == 0 {
+        RichText::new("–").color(FAINT)
+    } else {
+        RichText::new(n.to_string())
     }
 }
 
-fn open_folder(path: &Path) {
+/// How a cell looks. `now` is the Unix time; `measuring` is whether
+/// traffic is being counted.
+fn cell_text(row: &Row, col: ProcCol, now: u64, measuring: bool) -> RichText {
+    let process = row.process;
+    let info = &process.info;
+    let traffic = row.traffic();
+    let unmeasured = || RichText::new("–").color(FAINT);
+    match col {
+        ProcCol::Status => RichText::new(""),
+        ProcCol::Name => RichText::new(info.name.as_str()),
+        ProcCol::Pid => RichText::new(info.pid.to_string()).color(MUTED),
+        ProcCol::ParentPid => match info.parent_pid {
+            Some(ppid) => RichText::new(ppid.to_string()).color(MUTED),
+            None => unmeasured(),
+        },
+        ProcCol::Publisher => publisher_text(&process.image.signature),
+        ProcCol::Cpu => {
+            let cpu = info.cpu_percent;
+            if cpu < 0.05 {
+                RichText::new("–").color(FAINT)
+            } else if info.pid == 0 {
+                // Idle time, not load.
+                RichText::new(format!("{cpu:.1}")).color(FAINT)
+            } else {
+                RichText::new(format!("{cpu:.1}")).color(if cpu >= 25.0 {
+                    theme::WARNING
+                } else {
+                    theme::TEXT
+                })
+            }
+        }
+        ProcCol::Memory => RichText::new(format::bytes(info.memory_bytes)),
+        ProcCol::PrivateBytes => RichText::new(format::bytes(info.private_bytes)),
+        ProcCol::Threads => RichText::new(info.threads.to_string()),
+        ProcCol::Handles => RichText::new(info.handles.to_string()),
+        ProcCol::DiskRead => widgets::rate_text(info.io_read_per_sec),
+        ProcCol::DiskWrite => widgets::rate_text(info.io_write_per_sec),
+        ProcCol::NetDown if measuring => {
+            widgets::rate_text(traffic.down_per_sec).color(theme::DOWN)
+        }
+        ProcCol::NetUp if measuring => widgets::rate_text(traffic.up_per_sec).color(theme::UP),
+        ProcCol::NetRate if measuring => widgets::rate_text(traffic.rate()),
+        ProcCol::TotalDown if measuring => widgets::bytes_text(traffic.total_down),
+        ProcCol::TotalUp if measuring => widgets::bytes_text(traffic.total_up),
+        ProcCol::NetTotal if measuring => widgets::bytes_text(traffic.total()),
+        ProcCol::NetDown
+        | ProcCol::NetUp
+        | ProcCol::NetRate
+        | ProcCol::TotalDown
+        | ProcCol::TotalUp
+        | ProcCol::NetTotal => unmeasured(),
+        ProcCol::Connections => count_text(row.connections),
+        ProcCol::Listening => {
+            let text = count_text(row.listening);
+            if row.listening > 0 {
+                text.color(theme::WARNING)
+            } else {
+                text
+            }
+        }
+        ProcCol::Sockets => count_text(process.sockets.len()),
+        ProcCol::User => RichText::new(info.user.as_deref().unwrap_or("–")).color(MUTED),
+        ProcCol::Session => RichText::new(info.session_id.to_string()).color(MUTED),
+        ProcCol::Running if info.start_time > 0 => {
+            RichText::new(format::age(now.saturating_sub(info.start_time))).color(MUTED)
+        }
+        ProcCol::Running => unmeasured(),
+        ProcCol::Services if info.services.is_empty() => unmeasured(),
+        ProcCol::Services => RichText::new(services_text(process)).color(MUTED),
+        ProcCol::Path => match &info.exe {
+            Some(exe) => RichText::new(exe.display().to_string()).color(MUTED),
+            None => unmeasured(),
+        },
+        ProcCol::VirusTotal => vt_text(&process.virustotal),
+    }
+}
+
+/// A cell as plain text, for copying.
+fn plain(row: &Row, col: ProcCol, now: u64, measuring: bool) -> String {
+    match col {
+        ProcCol::Status => row
+            .process
+            .worst()
+            .map_or(String::new(), |s| format!("{s:?}")),
+        _ => {
+            let text = cell_text(row, col, now, measuring).text().to_owned();
+            if text == "–" { String::new() } else { text }
+        }
+    }
+}
+
+pub(crate) fn open_folder(path: &Path) {
     // Start Explorer by full path so a planted `explorer.exe` elsewhere on the
     // search path can never be picked up instead.
     let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -103,23 +287,77 @@ fn open_folder(path: &Path) {
     let _ = std::process::Command::new(explorer).arg(arg).spawn();
 }
 
+/// Something chosen from a row's right-click menu.
+pub(crate) enum RowAction {
+    VirusTotal(PathBuf),
+    Copied(&'static str),
+}
+
+/// Right-click menu entries for a process.
+pub(crate) fn process_menu(
+    ui: &mut Ui,
+    process: &ProcessEntry,
+    vt_ready: bool,
+    action: &mut Option<RowAction>,
+) {
+    let info = &process.info;
+    if ui.button("Copy name").clicked() {
+        ui.ctx().copy_text(info.name.clone());
+        *action = Some(RowAction::Copied("Name copied"));
+        ui.close();
+    }
+    if ui.button("Copy process ID").clicked() {
+        ui.ctx().copy_text(info.pid.to_string());
+        *action = Some(RowAction::Copied("Process ID copied"));
+        ui.close();
+    }
+    if let Some(exe) = &info.exe {
+        if ui.button("Copy path").clicked() {
+            ui.ctx().copy_text(exe.display().to_string());
+            *action = Some(RowAction::Copied("Path copied"));
+            ui.close();
+        }
+        if let Some(hash) = &process.image.sha256
+            && ui.button("Copy SHA-256").clicked()
+        {
+            ui.ctx().copy_text(hash.clone());
+            *action = Some(RowAction::Copied("SHA-256 copied"));
+            ui.close();
+        }
+        ui.separator();
+        if ui.button("Open file location").clicked() {
+            open_folder(exe);
+            ui.close();
+        }
+        if ui
+            .add_enabled(vt_ready, egui::Button::new("Check on VirusTotal"))
+            .on_disabled_hover_text("Add a VirusTotal API key in Settings first.")
+            .clicked()
+        {
+            *action = Some(RowAction::VirusTotal(exe.clone()));
+            ui.close();
+        }
+    }
+}
+
 impl App {
     pub(crate) fn processes(&mut self, ui: &mut Ui) {
         let snapshot = self.snapshot.clone();
         let needle = self.search.trim().to_lowercase();
-        let mut rows: Vec<&ProcessEntry> = snapshot
+        let measuring = snapshot.traffic_source.is_measuring();
+        let now = App::wall_clock();
+        let mut rows: Vec<Row> = snapshot
             .processes
             .iter()
             .filter(|p| matches(p, &needle))
+            .map(|p| Row::new(p, &snapshot))
             .collect();
-        let (by, descending) = self.sort;
+        let (by, descending) = self.prefs.process_sort;
         rows.sort_by(|a, b| {
-            let order = compare(a, b, by);
-            let order = if descending { order.reverse() } else { order };
             // Ties keep a stable, readable order instead of jumping about.
-            order
-                .then_with(|| a.info.name.to_lowercase().cmp(&b.info.name.to_lowercase()))
-                .then(a.info.pid.cmp(&b.info.pid))
+            directed(compare(a, b, by), descending)
+                .then_with(|| text_cmp(&a.process.info.name, &b.process.info.name))
+                .then(a.process.info.pid.cmp(&b.process.info.pid))
         });
 
         let subtitle = if needle.is_empty() {
@@ -129,114 +367,121 @@ impl App {
         };
         self.header(ui, "Processes", &subtitle, true);
 
-        let mut sort = self.sort;
-        let mut clicked = None;
-        let selected = self.selected;
-        // With the detail panel open there is less room, so the user column,
-        // which the panel shows anyway, is left out.
-        let compact = ui.available_width() < 860.0;
-        let mut table = TableBuilder::new(ui)
-            .id_salt(if compact {
-                "processes-compact"
-            } else {
-                "processes"
-            })
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .column(Column::exact(14.0))
-            .column(Column::remainder().at_least(110.0).clip(true))
-            .column(Column::exact(56.0))
-            .column(Column::remainder().at_least(90.0).clip(true))
-            .column(Column::exact(50.0))
-            .column(Column::exact(76.0))
-            .column(Column::exact(58.0));
-        if !compact {
-            table = table.column(Column::exact(130.0).clip(true));
-        }
-        table
-            .header(32.0, |mut header| {
-                header.col(|_| {});
-                header.col(|ui| sort_header(ui, "Name", SortBy::Name, &mut sort));
-                header.col(|ui| sort_header(ui, "PID", SortBy::Pid, &mut sort));
-                header.col(|ui| sort_header(ui, "Publisher", SortBy::Publisher, &mut sort));
-                header.col(|ui| sort_header(ui, "CPU", SortBy::Cpu, &mut sort));
-                header.col(|ui| sort_header(ui, "Memory", SortBy::Memory, &mut sort));
-                header.col(|ui| sort_header(ui, "Sockets", SortBy::Connections, &mut sort));
-                if !compact {
-                    header.col(|ui| sort_header(ui, "User", SortBy::User, &mut sort));
+        let mut columns = self.prefs.process_columns.clone();
+        let mut restart = false;
+        ui.horizontal(|ui| {
+            widgets::column_menu(
+                ui,
+                &mut columns,
+                &ProcCol::DEFAULT,
+                ProcCol::Name,
+                measuring,
+            );
+            if ui
+                .button("Copy as CSV")
+                .on_hover_text("Copy the rows and columns shown, for a spreadsheet")
+                .clicked()
+            {
+                let text = table::csv(
+                    &columns,
+                    rows.iter().map(|r| {
+                        columns
+                            .iter()
+                            .map(|&c| plain(r, c, now, measuring))
+                            .collect()
+                    }),
+                );
+                ui.ctx().copy_text(text);
+                self.notify(format!("Copied {} rows", rows.len()));
+            }
+            if !measuring && columns.iter().any(|c| c.needs_traffic()) {
+                ui.add_space(10.0);
+                ui.label(
+                    widgets::small("Network columns need administrator rights.")
+                        .color(theme::WARNING),
+                );
+                if ui.link("Restart as administrator").clicked() {
+                    restart = true;
                 }
-            })
-            .body(|body| {
-                body.rows(ROW_HEIGHT, rows.len(), |mut row| {
-                    let process = rows[row.index()];
-                    let info = &process.info;
-                    row.set_selected(selected == Some(info.pid));
-                    row.col(|ui| {
-                        if let Some(severity) = process.worst() {
-                            widgets::dot(ui, theme::severity_color(severity))
+            }
+        });
+        if restart {
+            self.restart_as_admin(&ui.ctx().clone());
+        }
+        self.prefs.process_columns = columns.clone();
+        ui.add_space(6.0);
+
+        let mut sort = self.prefs.process_sort;
+        let mut clicked = None;
+        let mut action = None;
+        let selected = self.selected;
+        let has_icons = self.has_icons;
+        let vt_ready = self.key_form.stored;
+        egui::ScrollArea::horizontal()
+            .id_salt("processes-scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let table = TableBuilder::new(ui)
+                    .id_salt(("processes", &columns))
+                    .sense(Sense::click())
+                    .cell_layout(Layout::left_to_right(Align::Center));
+                table::columns(table, &columns)
+                    .header(32.0, |mut header| {
+                        for &col in &columns {
+                            header.col(|ui| widgets::sort_header(ui, col, &mut sort, has_icons));
                         }
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(info.name.as_str())
-                                .selectable(false)
-                                .truncate(),
-                        );
-                    });
-                    row.col(|ui| {
-                        ui.label(RichText::new(info.pid.to_string()).color(MUTED));
-                    });
-                    row.col(|ui| {
-                        ui.add(
-                            egui::Label::new(publisher_text(&process.image.signature))
-                                .selectable(false)
-                                .truncate(),
-                        );
-                    });
-                    row.col(|ui| {
-                        let cpu = info.cpu_percent;
-                        let text = if cpu < 0.05 {
-                            RichText::new("–").color(FAINT)
-                        } else if info.pid == 0 {
-                            // Idle time, not load.
-                            RichText::new(format!("{cpu:.1}")).color(FAINT)
-                        } else {
-                            RichText::new(format!("{cpu:.1}")).color(if cpu >= 25.0 {
-                                theme::WARNING
-                            } else {
-                                theme::TEXT
-                            })
-                        };
-                        ui.label(text);
-                    });
-                    row.col(|ui| {
-                        ui.label(format::bytes(info.memory_bytes));
-                    });
-                    row.col(|ui| {
-                        let n = process.sockets.len();
-                        ui.label(if n == 0 {
-                            RichText::new("–").color(FAINT)
-                        } else {
-                            RichText::new(n.to_string())
+                    })
+                    .body(|body| {
+                        body.rows(ROW_HEIGHT, rows.len(), |mut row| {
+                            let entry = &rows[row.index()];
+                            let process = entry.process;
+                            row.set_selected(selected == Some(process.info.pid));
+                            for &col in &columns {
+                                row.col(|ui| match col {
+                                    ProcCol::Status => {
+                                        if let Some(severity) = process.worst() {
+                                            widgets::dot(ui, theme::severity_color(severity));
+                                        }
+                                    }
+                                    ProcCol::Services if !process.info.services.is_empty() => {
+                                        let tip = process
+                                            .info
+                                            .services
+                                            .iter()
+                                            .map(|s| format!("{} ({})", s.display_name, s.name))
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        ui.add(
+                                            egui::Label::new(cell_text(entry, col, now, measuring))
+                                                .selectable(false)
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(tip);
+                                    }
+                                    _ => {
+                                        table::cell(ui, col, cell_text(entry, col, now, measuring))
+                                    }
+                                });
+                            }
+                            let response = row.response();
+                            if response.clicked() {
+                                clicked = Some(process.info.pid);
+                            }
+                            response.context_menu(|ui| {
+                                process_menu(ui, process, vt_ready, &mut action);
+                            });
                         });
                     });
-                    if !compact {
-                        row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(info.user.as_deref().unwrap_or("–")).color(MUTED),
-                                )
-                                .selectable(false)
-                                .truncate(),
-                            );
-                        });
-                    }
-                    if row.response().clicked() {
-                        clicked = Some(info.pid);
-                    }
-                });
             });
-        self.sort = sort;
+        self.prefs.process_sort = sort;
+        match action {
+            Some(RowAction::VirusTotal(path)) => {
+                self.collector.check_virustotal(&path);
+                self.notify("Queued for VirusTotal");
+            }
+            Some(RowAction::Copied(what)) => self.notify(what),
+            None => {}
+        }
         if let Some(pid) = clicked {
             self.selected = if self.selected == Some(pid) {
                 None
@@ -431,6 +676,22 @@ impl App {
                     });
                 ui.add_space(10.0);
 
+                self.network_section(ui, process, &snapshot);
+                ui.add_space(10.0);
+
+                if !info.services.is_empty() {
+                    widgets::caption(ui, &format!("Services ({})", info.services.len()));
+                    for service in &info.services {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(service.display_name.as_str()).truncate());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(widgets::small(service.name.as_str()));
+                            });
+                        });
+                    }
+                    ui.add_space(10.0);
+                }
+
                 if let Some(exe) = &info.exe {
                     self.fingerprint(ui, process, exe);
                     ui.add_space(10.0);
@@ -442,6 +703,7 @@ impl App {
                 }
                 for &index in process.sockets.iter().take(60) {
                     let socket = &snapshot.sockets[index];
+                    let extra = snapshot.socket_info(index);
                     let (reach, color) = super::connections::reach(socket);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -450,19 +712,37 @@ impl App {
                                 .color(FAINT)
                                 .size(11.5),
                         );
+                        let host = extra.and_then(|e| e.host.as_deref());
                         let text = match socket.remote {
-                            Some(remote) => remote.to_string(),
+                            Some(remote) => match host {
+                                Some(host) => format!("{host}:{}", remote.port()),
+                                None => remote.to_string(),
+                            },
                             None => format!(
                                 "{} port {}",
                                 socket.state_label().to_lowercase(),
                                 socket.local.port()
                             ),
                         };
-                        ui.add(
+                        let label = ui.add(
                             egui::Label::new(RichText::new(text).monospace().size(12.5)).truncate(),
                         );
+                        if host.is_some()
+                            && let Some(remote) = socket.remote
+                        {
+                            label.on_hover_text(remote.to_string());
+                        }
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(RichText::new(reach).color(color).size(11.5));
+                            if let Some(t) = extra.and_then(|e| e.traffic)
+                                && t.rate() >= 1.0
+                            {
+                                ui.label(
+                                    RichText::new(format::rate(t.rate()))
+                                        .color(MUTED)
+                                        .size(11.5),
+                                );
+                            }
                         });
                     });
                 }
@@ -473,6 +753,107 @@ impl App {
                     )));
                 }
             });
+    }
+
+    /// Traffic now, since start, and over time for this program.
+    fn network_section(&mut self, ui: &mut Ui, process: &ProcessEntry, snapshot: &Snapshot) {
+        widgets::caption(ui, "Network");
+        let row = Row::new(process, snapshot);
+        let internet = process
+            .sockets
+            .iter()
+            .filter(|&&i| {
+                let s = &snapshot.sockets[i];
+                s.state == Some(TcpState::Established)
+                    && s.remote_scope() == Some(AddrScope::Public)
+            })
+            .count();
+        let Some(traffic) = process.traffic else {
+            ui.label(widgets::muted(format!(
+                "{} connections ({internet} to the internet), {} open ports.",
+                row.connections, row.listening
+            )));
+            ui.label(widgets::small(
+                "Traffic per program is measured when running as administrator.",
+            ));
+            return;
+        };
+        egui::Grid::new("network")
+            .num_columns(2)
+            .spacing([18.0, 5.0])
+            .show(ui, |ui| {
+                ui.label(widgets::muted("Now"));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!("↓ {}", format::rate(traffic.down_per_sec)))
+                            .color(theme::DOWN),
+                    );
+                    ui.label(
+                        RichText::new(format!("↑ {}", format::rate(traffic.up_per_sec)))
+                            .color(theme::UP),
+                    );
+                });
+                ui.end_row();
+                ui.label(widgets::muted("Since start"));
+                ui.label(format!(
+                    "{} down, {} up",
+                    format::bytes(traffic.total_down),
+                    format::bytes(traffic.total_up)
+                ));
+                ui.end_row();
+                ui.label(widgets::muted("Connections"));
+                ui.label(format!(
+                    "{} ({internet} to the internet), {} open ports",
+                    row.connections, row.listening
+                ));
+                ui.end_row();
+            });
+
+        // Usage history is kept per program, so all its processes count.
+        let window = self.prefs.detail_window;
+        let key = match &process.info.exe {
+            Some(exe) => exe.to_string_lossy().to_lowercase(),
+            None => format!("name:{}", process.info.name.to_lowercase()),
+        };
+        let usage = self.usage(window);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(widgets::small("Over"));
+            egui::ComboBox::from_id_salt("detail-window")
+                .selected_text(window.label())
+                .width(90.0)
+                .show_ui(ui, |ui| {
+                    for w in crate::prefs::UsageWindow::ALL {
+                        ui.selectable_value(&mut self.prefs.detail_window, w, w.label());
+                    }
+                });
+        });
+        match usage.iter().find(|u| u.key == key) {
+            Some(u) => {
+                widgets::sparkline(
+                    ui,
+                    &u.series_down,
+                    &u.series_up,
+                    egui::Vec2::new(ui.available_width(), 46.0),
+                );
+                ui.horizontal(|ui| {
+                    widgets::pattern_badge(ui, u.pattern);
+                    ui.label(widgets::small(format!(
+                        "{} total, average {}, peak {}, {:.0}% of all traffic",
+                        format::bytes(u.total()),
+                        format::rate(u.average),
+                        format::rate(u.peak),
+                        u.share * 100.0
+                    )));
+                });
+            }
+            None => {
+                ui.label(widgets::small(format!(
+                    "No traffic in {}.",
+                    window.phrase()
+                )));
+            }
+        }
     }
 
     /// File hash and VirusTotal section of the detail panel.
@@ -520,6 +901,15 @@ impl App {
                     ui.spinner();
                     ui.label(widgets::muted("Asking VirusTotal…"));
                 });
+            }
+            VtState::Queued => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(widgets::muted("Waiting its turn for VirusTotal…"));
+                });
+                ui.label(widgets::small(
+                    "Free keys allow a few lookups a minute; checks you ask for go first.",
+                ));
             }
             VtState::Done(VtLookup::Found(verdict)) => {
                 let flagged = verdict.malicious + verdict.suspicious;

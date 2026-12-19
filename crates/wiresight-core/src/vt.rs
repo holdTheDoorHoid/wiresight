@@ -50,6 +50,8 @@ pub enum VtLookup {
 pub enum VtState {
     #[default]
     NotChecked,
+    /// Waiting its turn; free API keys allow only a few requests a minute.
+    Queued,
     Checking,
     Done(VtLookup),
     /// The check could not be completed; the text says why.

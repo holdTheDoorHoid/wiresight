@@ -4182,6 +4182,7 @@ dependencies = [
  "eframe",
  "egui_extras",
  "image",
+ "serde",
  "serde_json",
  "wiresight-collect",
  "wiresight-core",
@@ -4192,6 +4193,8 @@ name = "wiresight-collect"
 version = "0.1.0"
 dependencies = [
  "netstat2",
+ "serde",
+ "serde_json",
  "sha2",
  "sysinfo",
  "thiserror 2.0.21",

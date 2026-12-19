@@ -4,12 +4,21 @@
 #![forbid(unsafe_code)]
 
 mod collector;
+pub mod config;
 mod hash;
+mod hosts;
 mod images;
+pub mod usage;
 pub mod virustotal;
 
-pub use collector::{Handle, spawn};
+pub use collector::{Handle, restart_elevated, spawn};
+pub use config::{Config, HostNames, SkipSigned, VtAuto, VtScope, data_dir};
 pub use hash::sha256_file;
+pub use images::VtStatus;
+pub use usage::{Pattern, UsageRow};
+/// Call once at start-up, before any window opens, so host names can be
+/// read from the DNS cache.
+pub use wiresight_win::init_com_security;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

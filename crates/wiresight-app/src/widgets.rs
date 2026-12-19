@@ -7,8 +7,10 @@ use eframe::egui::{
     Shape, Stroke, StrokeKind, Ui, Vec2,
 };
 
+use crate::columns::TableColumn;
 use crate::format;
-use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS};
+use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
+use wiresight_collect::Pattern;
 
 /// One measurement of machine-wide network throughput.
 #[derive(Debug, Clone, Copy)]
@@ -228,6 +230,225 @@ pub fn bar(ui: &mut Ui, fraction: f32, color: Color32) {
     filled.set_width(rect.width() * fraction.clamp(0.0, 1.0));
     ui.painter()
         .rect_filled(filled, CornerRadius::same(3), color);
+}
+
+/// Column heading that sorts the table when clicked, with an arrow showing
+/// the direction. `sort` is the column and whether it sorts descending.
+pub fn sort_header<C: TableColumn>(ui: &mut Ui, col: C, sort: &mut (C, bool), has_icons: bool) {
+    let active = sort.0 == col;
+    let color = if active { theme::TEXT } else { MUTED };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        col.heading(),
+        0.0,
+        egui::TextFormat::simple(FontId::new(12.0, theme::semibold()), color),
+    );
+    if active {
+        let (glyph, family) = match (sort.1, has_icons) {
+            (true, true) => (icon::SORT_DESCENDING, theme::icons()),
+            (false, true) => (icon::SORT_ASCENDING, theme::icons()),
+            (true, false) => ("v", egui::FontFamily::Proportional),
+            (false, false) => ("^", egui::FontFamily::Proportional),
+        };
+        job.append(
+            glyph,
+            if col.heading().is_empty() { 0.0 } else { 5.0 },
+            egui::TextFormat::simple(FontId::new(9.0, family), theme::ACCENT),
+        );
+    }
+    let label = egui::Label::new(job)
+        .selectable(false)
+        .sense(Sense::click());
+    let response = if col.numeric() {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.add(label)
+        })
+        .inner
+    } else {
+        ui.add(label)
+    };
+    let direction = match (active, sort.1) {
+        (true, true) => "Sorted largest first. Click to reverse.",
+        (true, false) => "Sorted smallest first. Click to reverse.",
+        (false, _) => "Click to sort by this column.",
+    };
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{}\n{direction}", col.describe()));
+    if response.clicked() {
+        *sort = if active {
+            (col, !sort.1)
+        } else {
+            // Numbers start with the largest, text from A.
+            (col, col.numeric())
+        };
+    }
+}
+
+/// Menu of checkboxes to show and hide table columns. `fixed` cannot be
+/// hidden. Returns true if anything changed.
+pub fn column_menu<C: TableColumn>(
+    ui: &mut Ui,
+    visible: &mut Vec<C>,
+    defaults: &[C],
+    fixed: C,
+    traffic: bool,
+) -> bool {
+    let mut changed = false;
+    ui.menu_button("Columns", |ui| {
+        ui.set_min_width(240.0);
+        egui::ScrollArea::vertical()
+            .max_height(460.0)
+            .show(ui, |ui| {
+                for &col in C::ALL {
+                    let mut on = visible.contains(&col);
+                    let mut text = RichText::new(col.label());
+                    if col.needs_traffic() && !traffic {
+                        text = text.color(FAINT);
+                    }
+                    let response = ui
+                        .add_enabled(col != fixed, egui::Checkbox::new(&mut on, text))
+                        .on_hover_text(if col.needs_traffic() && !traffic {
+                            format!("{}\nNeeds administrator rights to measure.", col.describe())
+                        } else {
+                            col.describe().to_owned()
+                        });
+                    if response.changed() {
+                        crate::columns::toggle(visible, col, on);
+                        changed = true;
+                    }
+                }
+            });
+        ui.separator();
+        if ui.button("Reset to default").clicked() {
+            *visible = defaults.to_vec();
+            changed = true;
+            ui.close();
+        }
+    });
+    changed
+}
+
+/// Small stacked bar chart: download at the bottom, upload above it.
+pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.35));
+    let n = down.len().min(up.len());
+    if n == 0 {
+        return response;
+    }
+    let max = down
+        .iter()
+        .zip(up)
+        .map(|(d, u)| d + u)
+        .fold(0.0f32, f32::max)
+        .max(1.0);
+    let width = rect.width() / n as f32;
+    for i in 0..n {
+        let x = rect.left() + i as f32 * width;
+        let d = down[i] / max * rect.height();
+        let u = up[i] / max * rect.height();
+        let bottom = rect.bottom();
+        if d > 0.0 {
+            painter.rect_filled(
+                Rect::from_min_max(Pos2::new(x, bottom - d), Pos2::new(x + width * 0.8, bottom)),
+                0,
+                theme::DOWN,
+            );
+        }
+        if u > 0.0 {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(x, bottom - d - u),
+                    Pos2::new(x + width * 0.8, bottom - d),
+                ),
+                0,
+                theme::UP,
+            );
+        }
+    }
+    response
+}
+
+/// Colour for a usage pattern.
+pub fn pattern_color(pattern: Pattern) -> Color32 {
+    match pattern {
+        Pattern::Sustained => theme::WARNING,
+        Pattern::Intermittent => theme::ACCENT,
+        Pattern::Spiky => theme::UP,
+        Pattern::Quiet => FAINT,
+    }
+}
+
+pub fn pattern_badge(ui: &mut Ui, pattern: Pattern) {
+    let response = ui
+        .scope(|ui| badge(ui, pattern.label(), pattern_color(pattern)))
+        .response;
+    response.on_hover_text(pattern.explain());
+}
+
+/// Bar split into download and upload, `fraction` of the width overall.
+pub fn split_bar(ui: &mut Ui, fraction: f32, down: f64, up: f64) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.6));
+    let total = (down + up).max(f64::MIN_POSITIVE);
+    let filled = rect.width() * fraction.clamp(0.0, 1.0);
+    let down_width = filled * (down / total) as f32;
+    let mut d = rect;
+    d.set_width(down_width);
+    let mut u = rect;
+    u.set_left(rect.left() + down_width);
+    u.set_width(filled - down_width);
+    painter.rect_filled(d, CornerRadius::same(3), theme::DOWN);
+    painter.rect_filled(u, CornerRadius::same(3), theme::UP);
+}
+
+/// Card shown where per-program traffic would be, explaining why it is
+/// missing. Returns true if the user asked to restart as administrator.
+pub fn traffic_unavailable(ui: &mut Ui, reason: &str) -> bool {
+    let mut restart = false;
+    Frame::new()
+        .fill(theme::WARNING.gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, theme::WARNING.gamma_multiply(0.4)))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(strong("Per-program traffic is off").color(theme::WARNING));
+            ui.add(
+                egui::Label::new(muted(format!(
+                    "{reason} Windows only reports which program sent or received each \
+                     packet to programs running as administrator. Everything else keeps \
+                     working without it."
+                )))
+                .wrap(),
+            );
+            ui.add_space(4.0);
+            if ui.button("Restart as administrator").clicked() {
+                restart = true;
+            }
+        });
+    restart
+}
+
+/// A rate, or a dash when it is zero.
+pub fn rate_text(rate: f64) -> RichText {
+    if rate < 1.0 {
+        RichText::new("–").color(FAINT)
+    } else {
+        RichText::new(format::rate(rate))
+    }
+}
+
+/// A byte count, or a dash when it is zero.
+pub fn bytes_text(bytes: u64) -> RichText {
+    if bytes == 0 {
+        RichText::new("–").color(FAINT)
+    } else {
+        RichText::new(format::bytes(bytes))
+    }
 }
 
 /// Text that can be selected and copied, in the monospace font.

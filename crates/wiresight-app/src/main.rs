@@ -6,7 +6,9 @@
 
 mod app;
 mod cli;
+mod columns;
 mod format;
+mod prefs;
 mod theme;
 mod views;
 mod widgets;
@@ -33,6 +35,9 @@ fn run_window(screenshots: Option<std::path::PathBuf>) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
+    // Before the window starts using COM: lets host names be read from the
+    // DNS cache. Without it, addresses are shown without names.
+    let _ = wiresight_collect::init_com_security();
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
         None => run_window(None),

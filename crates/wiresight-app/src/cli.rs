@@ -14,8 +14,17 @@ use crate::format::{bytes, rate};
 const SETTLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn settled_snapshot() -> Result<Arc<Snapshot>, String> {
-    let handle =
-        wiresight_collect::spawn(Duration::from_secs(1), || {}).map_err(|e| e.to_string())?;
+    let handle = wiresight_collect::spawn(
+        Duration::from_secs(1),
+        // Nothing is sent or saved from the command line.
+        wiresight_collect::Config {
+            history_days: 0,
+            ..wiresight_collect::Config::default()
+        },
+        false,
+        || {},
+    )
+    .map_err(|e| e.to_string())?;
     let deadline = Instant::now() + SETTLE_TIMEOUT;
     loop {
         thread::sleep(Duration::from_millis(500));

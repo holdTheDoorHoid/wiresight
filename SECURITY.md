@@ -13,8 +13,12 @@ commit, what you did, and what happened.
 ## Design rules
 
 - **No kernel driver.** Everything runs in user mode.
-- **No administrator rights needed** for the current build. It reads the
-  process table, socket tables and file signatures as an ordinary user.
+- **Administrator rights are optional.** As an ordinary user the app reads the
+  process table, socket tables, services and file signatures. Only
+  per-program traffic needs elevation: it starts a kernel network event
+  trace (ETW), which records sizes, addresses and process IDs, never packet
+  contents. The app never elevates by itself; "Restart as administrator"
+  asks Windows, which shows its own prompt.
 - **`unsafe` is confined to one crate.** `wiresight-win` holds every Windows API
   call. Each `unsafe` block carries a comment saying why it is sound; the
   lint `clippy::undocumented_unsafe_blocks` is set to deny. Every other crate
@@ -25,11 +29,20 @@ commit, what you did, and what happened.
 - **Signature checks never go online.** Revocation checking is off and URL
   retrieval is limited to the local cache, so verifying a file cannot be used
   to make the app contact a server.
-- **One outbound request, opt-in.** The VirusTotal lookup sends a SHA-256
+- **Outbound requests are opt-in.** The VirusTotal lookup sends a SHA-256
   hash to `www.virustotal.com` over HTTPS, using the Windows TLS stack and
   certificate store, with redirects disabled and the reply size capped. It
-  runs only when the user presses the button and has saved their own API key.
-  Files are never uploaded.
+  runs when the user presses the button, or automatically only if the user
+  turns automatic checks on, and never without the user's own API key.
+  Automatic checks are rate-limited, capped per day, and stop when the key
+  is refused. Files are never uploaded.
+- **Host names send nothing by default.** They are read from the Windows DNS
+  cache through WMI on the local machine. Reverse DNS lookups are a separate
+  opt-in setting and are spaced out.
+- **Local files are written atomically** (to a temporary file, then renamed)
+  in `%LOCALAPPDATA%\Wiresight`, and are read with defaults on any error, so
+  a damaged file cannot stop the app from starting. Exported CSV quotes
+  fields and defuses spreadsheet formulas.
 - **Secrets stay out of files.** The API key is stored in the Windows
   Credential Manager and is never logged or written to disk by the app.
 - **Helper programs are started by full path.** "Open file location" runs

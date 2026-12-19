@@ -8,7 +8,15 @@
 #[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
+mod dns;
+#[cfg(windows)]
+mod elevation;
+#[cfg(windows)]
+mod etw;
+#[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod services;
 #[cfg(windows)]
 mod signature;
 #[cfg(windows)]
@@ -24,6 +32,8 @@ pub enum Error {
     SecretTooLong,
     #[error("{0}")]
     Os(String),
+    #[error("administrator rights are needed")]
+    AccessDenied,
     #[error("not supported on this platform")]
     Unsupported,
 }
@@ -31,7 +41,15 @@ pub enum Error {
 #[cfg(windows)]
 pub use credentials::{delete_secret, read_secret, write_secret};
 #[cfg(windows)]
+pub use dns::{init_com_security, names_from_cache, reverse_lookup};
+#[cfg(windows)]
+pub use elevation::{is_elevated, run_elevated};
+#[cfg(windows)]
+pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
+#[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
+#[cfg(windows)]
+pub use services::{ServiceInfo, services_by_pid};
 #[cfg(windows)]
 pub use signature::verify_signature;
 
@@ -80,6 +98,60 @@ mod fallback {
     }
     pub fn process_user(_pid: u32) -> Option<String> {
         None
+    }
+
+    pub fn init_com_security() -> bool {
+        false
+    }
+
+    pub fn names_from_cache() -> std::collections::HashMap<std::net::IpAddr, String> {
+        Default::default()
+    }
+    pub fn reverse_lookup(_ip: std::net::IpAddr) -> Option<String> {
+        None
+    }
+    pub fn is_elevated() -> bool {
+        false
+    }
+    pub fn run_elevated(_exe: &Path, _arguments: &str) -> Result<(), Error> {
+        Err(Error::Unsupported)
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct ServiceInfo {
+        pub name: String,
+        pub display_name: String,
+    }
+    pub fn services_by_pid() -> Result<std::collections::HashMap<u32, Vec<ServiceInfo>>, Error> {
+        Err(Error::Unsupported)
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum FlowProtocol {
+        Tcp,
+        Udp,
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct FlowKey {
+        pub pid: u32,
+        pub protocol: FlowProtocol,
+        pub source: std::net::SocketAddr,
+        pub destination: std::net::SocketAddr,
+    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct FlowBytes {
+        pub sent: u64,
+        pub received: u64,
+    }
+    #[derive(Debug)]
+    pub struct NetTrace;
+    impl NetTrace {
+        pub fn start() -> Result<Self, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn take(&self) -> std::collections::HashMap<FlowKey, FlowBytes> {
+            Default::default()
+        }
     }
 }
 #[cfg(not(windows))]

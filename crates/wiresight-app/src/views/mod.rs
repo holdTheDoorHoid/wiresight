@@ -5,3 +5,5 @@ pub mod connections;
 pub mod overview;
 pub mod processes;
 pub mod settings;
+pub mod table;
+pub mod traffic;

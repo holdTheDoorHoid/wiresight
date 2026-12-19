@@ -37,6 +37,11 @@ pub mod icon {
     pub const CLOSE: &str = "\u{E711}";
     pub const DOWN: &str = "\u{E896}";
     pub const UP: &str = "\u{E898}";
+    pub const TRAFFIC: &str = "\u{E9D2}";
+    pub const SORT_ASCENDING: &str = "\u{E96D}";
+    pub const SORT_DESCENDING: &str = "\u{E96E}";
+    pub const PAUSE: &str = "\u{E769}";
+    pub const PLAY: &str = "\u{E768}";
 }
 
 pub fn severity_color(severity: Severity) -> Color32 {

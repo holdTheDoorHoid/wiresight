@@ -9,18 +9,23 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use eframe::egui::{
     self, Align, Color32, CornerRadius, FontId, Frame, Layout, Margin, RichText, Sense, Ui, Vec2,
 };
-use wiresight_collect::Handle;
+use wiresight_collect::{Handle, UsageRow, VtStatus};
 use wiresight_core::{APP_NAME, Severity, Snapshot};
 
+use crate::prefs::{Prefs, UsageWindow};
 use crate::theme::{self, ACCENT, BG, BORDER, FAINT, MUTED, SURFACE, TEXT, icon};
 use crate::widgets::{self, Sample};
 
-/// How much history the traffic chart shows, in seconds.
-pub const GRAPH_WINDOW: f64 = 180.0;
+/// The most history the traffic chart can show, in seconds.
+const GRAPH_KEEP: f64 = 3600.0;
+
+/// How often usage over time is recalculated for display.
+const USAGE_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Overview,
+    Traffic,
     Processes,
     Connections,
     Alerts,
@@ -28,8 +33,9 @@ pub enum View {
 }
 
 impl View {
-    const ALL: [View; 5] = [
+    const ALL: [View; 6] = [
         View::Overview,
+        View::Traffic,
         View::Processes,
         View::Connections,
         View::Alerts,
@@ -39,6 +45,7 @@ impl View {
     fn label(self) -> &'static str {
         match self {
             View::Overview => "Overview",
+            View::Traffic => "Traffic",
             View::Processes => "Processes",
             View::Connections => "Connections",
             View::Alerts => "Alerts",
@@ -49,24 +56,13 @@ impl View {
     fn icon(self) -> &'static str {
         match self {
             View::Overview => icon::OVERVIEW,
+            View::Traffic => icon::TRAFFIC,
             View::Processes => icon::PROCESSES,
             View::Connections => icon::CONNECTIONS,
             View::Alerts => icon::ALERTS,
             View::Settings => icon::SETTINGS,
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SortBy {
-    Attention,
-    Name,
-    Pid,
-    Publisher,
-    Cpu,
-    Memory,
-    Connections,
-    User,
 }
 
 #[derive(Debug)]
@@ -94,8 +90,9 @@ struct Tour {
     saving: Arc<AtomicBool>,
 }
 
-const TOUR: [(&str, View); 5] = [
+const TOUR: [(&str, View); 6] = [
     ("overview", View::Overview),
+    ("traffic", View::Traffic),
     ("processes", View::Processes),
     ("connections", View::Connections),
     ("alerts", View::Alerts),
@@ -114,11 +111,20 @@ pub struct App {
     pub(crate) search: String,
     pub(crate) selected: Option<u32>,
     pub(crate) history: VecDeque<Sample>,
-    pub(crate) sort: (SortBy, bool),
-    pub(crate) hide_loopback: bool,
-    pub(crate) listening_only: bool,
+    pub(crate) prefs: Prefs,
+    /// Preferences as last written to disk.
+    saved_prefs: Prefs,
+    pub(crate) prefs_error: Option<String>,
+    /// Stop taking new snapshots so a table holds still.
+    pub(crate) paused: bool,
     pub(crate) key_form: KeyForm,
     pub(crate) has_icons: bool,
+    /// Usage over time, per window, and when it was calculated.
+    usage: Vec<(UsageWindow, Instant, Arc<Vec<UsageRow>>)>,
+    vt_status: Option<(Instant, VtStatus)>,
+    pub(crate) restart_error: Option<String>,
+    /// A message shown briefly at the bottom of the window.
+    pub(crate) toast: Option<(Instant, String)>,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -130,9 +136,14 @@ impl App {
     ) -> Result<Self, String> {
         let has_icons = theme::install(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
-        let collector =
-            wiresight_collect::spawn(Duration::from_secs(2), move || ctx.request_repaint())
-                .map_err(|e| e.to_string())?;
+        let prefs = Prefs::load();
+        let collector = wiresight_collect::spawn(
+            Duration::from_secs_f32(prefs.refresh_secs),
+            prefs.collector.clone(),
+            true,
+            move || ctx.request_repaint(),
+        )
+        .map_err(|e| e.to_string())?;
         let snapshot = collector.snapshot();
         Ok(App {
             collector,
@@ -141,9 +152,14 @@ impl App {
             search: String::new(),
             selected: None,
             history: VecDeque::new(),
-            sort: (SortBy::Attention, true),
-            hide_loopback: true,
-            listening_only: false,
+            saved_prefs: prefs.clone(),
+            prefs,
+            prefs_error: None,
+            paused: false,
+            usage: Vec::new(),
+            vt_status: None,
+            restart_error: None,
+            toast: None,
             key_form: KeyForm {
                 input: String::new(),
                 stored: wiresight_collect::virustotal::has_api_key(),
@@ -175,7 +191,75 @@ impl App {
             .map_or(0, |d| d.as_secs())
     }
 
+    /// Seconds of history the overview chart shows.
+    pub(crate) fn graph_window(&self) -> f64 {
+        f64::from(self.prefs.overview.chart_minutes.clamp(1, 60)) * 60.0
+    }
+
+    /// Usage over time for `window`, recalculated at most every few
+    /// seconds.
+    pub(crate) fn usage(&mut self, window: UsageWindow) -> Arc<Vec<UsageRow>> {
+        if let Some((_, at, rows)) = self.usage.iter().find(|(w, ..)| *w == window)
+            && at.elapsed() < USAGE_EVERY
+        {
+            return rows.clone();
+        }
+        let rows = Arc::new(self.collector.usage(Duration::from_secs(window.seconds())));
+        self.usage.retain(|(w, ..)| *w != window);
+        self.usage.push((window, Instant::now(), rows.clone()));
+        rows
+    }
+
+    pub(crate) fn forget_usage_cache(&mut self) {
+        self.usage.clear();
+    }
+
+    pub(crate) fn vt_status(&mut self) -> VtStatus {
+        match &self.vt_status {
+            Some((at, status)) if at.elapsed() < Duration::from_secs(1) => status.clone(),
+            _ => {
+                let status = self.collector.vt_status();
+                self.vt_status = Some((Instant::now(), status.clone()));
+                status
+            }
+        }
+    }
+
+    pub(crate) fn notify(&mut self, text: impl Into<String>) {
+        self.toast = Some((Instant::now(), text.into()));
+    }
+
+    /// Start again as administrator and close this window.
+    pub(crate) fn restart_as_admin(&mut self, ctx: &egui::Context) {
+        match wiresight_collect::restart_elevated() {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => self.restart_error = Some(e),
+        }
+    }
+
+    /// Write preferences to disk when they changed, and pass collector
+    /// settings on.
+    fn sync_prefs(&mut self) {
+        if self.prefs == self.saved_prefs {
+            return;
+        }
+        if self.prefs.collector != self.saved_prefs.collector {
+            self.collector.set_config(self.prefs.collector.clone());
+            self.vt_status = None;
+        }
+        if self.prefs.refresh_secs != self.saved_prefs.refresh_secs {
+            self.collector.set_interval(Duration::from_secs_f32(
+                self.prefs.refresh_secs.clamp(0.5, 60.0),
+            ));
+        }
+        self.prefs_error = self.prefs.save().err();
+        self.saved_prefs = self.prefs.clone();
+    }
+
     fn pull_snapshot(&mut self) {
+        if self.paused {
+            return;
+        }
         let latest = self.collector.snapshot();
         if Arc::ptr_eq(&latest, &self.snapshot) {
             return;
@@ -190,7 +274,7 @@ impl App {
         while self
             .history
             .front()
-            .is_some_and(|s| now - s.at > GRAPH_WINDOW + 10.0)
+            .is_some_and(|s| now - s.at > GRAPH_KEEP + 10.0)
         {
             self.history.pop_front();
         }
@@ -370,6 +454,35 @@ impl App {
 
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(4.0);
+            let (text, color, tip) = if self.snapshot.traffic_source.is_measuring() {
+                (
+                    "Measuring traffic",
+                    theme::OK,
+                    "Running as administrator: traffic is counted per program and per connection."
+                        .to_owned(),
+                )
+            } else {
+                (
+                    "Traffic per program off",
+                    theme::WARNING,
+                    match &self.snapshot.traffic_source {
+                        wiresight_core::TrafficSource::Unavailable { reason } => reason.clone(),
+                        wiresight_core::TrafficSource::Measuring => String::new(),
+                    },
+                )
+            };
+            let response = ui
+                .horizontal(|ui| {
+                    ui.add_space(8.0);
+                    widgets::dot(ui, color);
+                    ui.label(widgets::small(text));
+                })
+                .response
+                .interact(Sense::click())
+                .on_hover_text(format!("{tip}\nClick for details."));
+            if response.clicked() {
+                self.view = View::Settings;
+            }
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
                 widgets::dot(ui, theme::OK);
@@ -377,8 +490,9 @@ impl App {
             })
             .response
             .on_hover_text(
-                "Nothing leaves this computer unless you ask for a VirusTotal check, \
-                 which sends one file hash.",
+                "Nothing leaves this computer except VirusTotal checks, which send \
+                 file hashes only (when you ask, or when you turn automatic checks on), \
+                 and reverse DNS lookups if you turn them on.",
             );
         });
     }
@@ -393,6 +507,8 @@ impl App {
             });
             if searchable {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.pause_button(ui);
+                    ui.add_space(6.0);
                     let hint = if self.has_icons {
                         RichText::new(format!("{}   Search", icon::SEARCH))
                             .family(theme::icons())
@@ -411,12 +527,62 @@ impl App {
         });
         ui.add_space(14.0);
     }
+
+    pub(crate) fn pause_button(&mut self, ui: &mut Ui) {
+        let (glyph, word) = if self.paused {
+            (icon::PLAY, "Resume")
+        } else {
+            (icon::PAUSE, "Pause")
+        };
+        let text = if self.has_icons {
+            RichText::new(glyph).family(theme::icons())
+        } else {
+            RichText::new(word)
+        };
+        let button = egui::Button::new(text)
+            .selected(self.paused)
+            .min_size(Vec2::new(32.0, 30.0));
+        if ui
+            .add(button)
+            .on_hover_text(if self.paused {
+                "Paused: lists hold still. Click to resume live updates."
+            } else {
+                "Pause live updates so the lists hold still"
+            })
+            .clicked()
+        {
+            self.paused = !self.paused;
+        }
+    }
+
+    fn show_toast(&mut self, ctx: &egui::Context) {
+        let Some((at, text)) = &self.toast else {
+            return;
+        };
+        if at.elapsed() > Duration::from_secs(4) {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after(Duration::from_millis(250));
+        egui::Area::new(egui::Id::unique("toast"))
+            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(theme::CARD_HOVER)
+                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(14, 9))
+                    .show(ui, |ui| ui.label(text.as_str()));
+            });
+    }
 }
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        self.sync_prefs();
         self.pull_snapshot();
         self.run_tour(ui.ctx());
+        self.show_toast(&ui.ctx().clone());
 
         egui::Panel::left("nav")
             .exact_size(216.0)
@@ -447,6 +613,7 @@ impl eframe::App for App {
             )
             .show(ui, |ui| match self.view {
                 View::Overview => self.overview(ui),
+                View::Traffic => self.traffic(ui),
                 View::Processes => self.processes(ui),
                 View::Connections => self.connections(ui),
                 View::Alerts => self.alerts(ui),
