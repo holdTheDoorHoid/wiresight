@@ -25,6 +25,8 @@ pub const WARNING: Color32 = Color32::from_rgb(240, 176, 76);
 pub const ALERT: Color32 = Color32::from_rgb(245, 90, 84);
 
 pub const RADIUS: u8 = 10;
+/// Background of pop-up cards.
+pub const POPUP: Color32 = Color32::from_rgb(33, 38, 51);
 
 /// Glyphs from Segoe MDL2 Assets, the icon font that ships with Windows.
 pub mod icon {

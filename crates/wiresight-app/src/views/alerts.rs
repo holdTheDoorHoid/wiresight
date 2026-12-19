@@ -38,6 +38,7 @@ pub(crate) struct AlertState {
     notifier: Option<Notifier>,
     notifier_failed: bool,
     pending: Vec<External>,
+    pub popups: crate::views::popups::PopupState,
 }
 
 impl AlertState {
@@ -51,6 +52,7 @@ impl AlertState {
             notifier: None,
             notifier_failed: false,
             pending: Vec::new(),
+            popups: Default::default(),
         }
     }
 }
@@ -316,6 +318,8 @@ impl App {
         let mut sound = false;
         let mut flash = false;
         let mut block = Vec::new();
+        let mut pop = Vec::new();
+        let popups = config.popups.clone();
         for event in &fired {
             let r = &event.responses;
             if r.log_file {
@@ -332,7 +336,16 @@ impl App {
             if r.in_app {
                 toast = Some(format!("{}: {}", event.rule_name, event.message));
             }
-            if r.desktop && desktop_allowed {
+            if r.desktop && desktop_allowed && event.severity >= popups.min_severity {
+                if popups.style.own() {
+                    pop.push(event.clone());
+                }
+            }
+            if r.desktop
+                && desktop_allowed
+                && popups.style.windows()
+                && event.severity >= popups.min_severity
+            {
                 if state.notifier.is_none() && !state.notifier_failed {
                     state.notifier = Notifier::new();
                     state.notifier_failed = state.notifier.is_none();
@@ -350,6 +363,9 @@ impl App {
         }
         if let Some(text) = toast {
             self.notify(text);
+        }
+        for event in &pop {
+            self.popup(event);
         }
         if sound {
             alerting::warning_sound();
@@ -413,7 +429,7 @@ impl App {
     /// The "block the program" response: a firewall rule, unless the
     /// program is already blocked. Programs that ship with Windows are
     /// still confirmed first when the firewall settings ask for that.
-    fn block_from_alert(&mut self, exe: &Path, rule_name: &str) {
+    pub(crate) fn block_from_alert(&mut self, exe: &Path, rule_name: &str) {
         use wiresight_collect::firewall::{Action, Rule};
         let already = self.firewall_page.file.rules.iter().any(|r| {
             r.action == Action::Block
@@ -707,6 +723,42 @@ impl App {
     pub(crate) fn alert_settings(&mut self, ui: &mut Ui) {
         section(
             ui,
+            "Pop-ups",
+            "Rules that pop up show a small window in the corner of the screen, even \
+             while Wiresight is minimised. Choose how they look here; each rule decides \
+             whether it pops up.",
+        );
+        let config = &mut self.prefs.alerts;
+        ui.checkbox(&mut config.desktop_notifications, "Allow pop-ups")
+            .on_hover_text("Turn off to silence every rule's pop-up at once.");
+        if config.desktop_notifications {
+            ui.horizontal_top(|ui| {
+                ui.vertical(|ui| {
+                    crate::views::popups::settings(ui, &mut config.popups);
+                });
+                ui.add_space(16.0);
+                ui.vertical(|ui| {
+                    ui.label(widgets::small("Preview"));
+                    let now = Self::wall_clock();
+                    let buttons = config.popups.buttons;
+                    let _ = crate::views::popups::card(
+                        ui,
+                        &crate::views::popups::sample_event(now),
+                        now,
+                        buttons,
+                        340.0,
+                    );
+                });
+            });
+            if ui.button("Show a test pop-up").clicked() {
+                self.test_popup();
+            }
+        }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(4.0);
+        section(
+            ui,
             "Alert rules",
             "Each rule watches for one thing and says what to do when it happens. Every \
              alert is listed under Alerts; the rule decides whether it also interrupts you.",
@@ -831,15 +883,10 @@ impl App {
 
         ui.add_space(12.0);
         ui.separator();
-        sub(ui, "Interruptions");
+        sub(ui, "Quiet hours");
         let config = &mut self.prefs.alerts;
-        ui.checkbox(
-            &mut config.desktop_notifications,
-            "Allow Windows notifications",
-        )
-        .on_hover_text("Turn off to silence every rule's Windows notification at once.");
         let mut quiet = config.quiet_hours.is_some();
-        ui.checkbox(&mut quiet, "Quiet hours")
+        ui.checkbox(&mut quiet, "Only list alerts during these hours")
             .on_hover_text("Alerts are still listed, but nothing pops up, sounds or flashes.");
         if quiet {
             let (mut start, mut end) = config.quiet_hours.unwrap_or((22, 7));

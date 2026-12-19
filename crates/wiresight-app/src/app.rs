@@ -636,6 +636,7 @@ impl eframe::App for App {
         let fresh = self.pull_snapshot();
         let ctx = ui.ctx().clone();
         self.run_alerts(&ctx, fresh);
+        self.popups(&ctx);
         self.firewall_tick(&ctx);
         self.network_tick(&ctx);
         self.internet_tick(&ctx);

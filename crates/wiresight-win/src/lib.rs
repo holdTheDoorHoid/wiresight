@@ -71,7 +71,7 @@ pub use neighbors::{
     set_multicast_interface_v6,
 };
 #[cfg(windows)]
-pub use notify::{Notifier, local_time, warning_sound};
+pub use notify::{Notifier, local_time, warning_sound, work_area};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]
@@ -147,6 +147,9 @@ mod fallback {
         pub fn show(&self, _title: &str, _body: &str, _warning: bool) {}
     }
     pub fn warning_sound() {}
+    pub fn work_area() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
     /// Day of week (0 = Sunday), hour and minute; UTC off Windows.
     pub fn local_time() -> (u8, u8, u8) {
         let secs = std::time::SystemTime::now()

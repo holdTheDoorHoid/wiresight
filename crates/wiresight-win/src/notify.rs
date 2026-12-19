@@ -9,7 +9,7 @@
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{
@@ -20,6 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
     IDI_INFORMATION, LoadIconW, MB_ICONEXCLAMATION, MSG, PostMessageW, PostQuitMessage,
     RegisterClassW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WNDCLASSW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    SPI_GETWORKAREA, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::w;
 
@@ -235,6 +238,25 @@ pub fn warning_sound() {
     }
 }
 
+/// The primary screen's work area (without the taskbar) in physical
+/// pixels: left, top, right, bottom.
+pub fn work_area() -> Option<(i32, i32, i32, i32)> {
+    let mut rect = RECT::default();
+    // SAFETY: SPI_GETWORKAREA writes one RECT to the pointer given, which
+    // points at a live, correctly sized local.
+    let ok = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&raw mut rect).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    ok.is_ok()
+        .then_some((rect.left, rect.top, rect.right, rect.bottom))
+        .filter(|(l, t, r, b)| r > l && b > t)
+}
+
 /// The local time: (day of week with 0 = Sunday, hour 0–23, minute).
 pub fn local_time() -> (u8, u8, u8) {
     // SAFETY: GetLocalTime only writes the returned struct.
@@ -253,6 +275,12 @@ mod tests {
         assert_eq!(field, [97, 98, 99, 0]);
         fill(&mut field, "a\0b");
         assert_eq!(&field[..3], &[97, 98, 0]);
+    }
+
+    #[test]
+    fn work_area_is_sane() {
+        let (l, t, r, b) = work_area().expect("work area");
+        assert!(r > l && b > t);
     }
 
     #[test]

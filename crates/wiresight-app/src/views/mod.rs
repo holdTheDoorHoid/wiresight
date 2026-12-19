@@ -6,6 +6,7 @@ pub mod firewall;
 pub mod internet;
 pub mod network;
 pub mod overview;
+pub mod popups;
 pub mod processes;
 pub mod remote;
 pub mod settings;

@@ -16,7 +16,7 @@ use wiresight_core::{AddrScope, ProcessEntry, RuleId, Severity, Snapshot, TcpSta
 
 use crate::config::write_atomic;
 
-pub use wiresight_win::{Notifier, local_time, warning_sound};
+pub use wiresight_win::{Notifier, local_time, warning_sound, work_area};
 
 /// Most alerts kept in the history.
 const HISTORY_LIMIT: usize = 2_000;
@@ -305,7 +305,8 @@ impl Scope {
 pub struct Responses {
     /// A message inside the app window.
     pub in_app: bool,
-    /// A Windows notification, even when the window is in the background.
+    /// A pop-up in the corner of the screen, even when the window is in
+    /// the background or minimised. How it looks is set in [`Popups`].
     pub desktop: bool,
     pub sound: bool,
     /// Flash the taskbar button until the window is looked at.
@@ -336,7 +337,7 @@ impl Responses {
             parts.push("show a message in the app");
         }
         if self.desktop {
-            parts.push("send a Windows notification");
+            parts.push("pop up in the corner of the screen");
         }
         if self.sound {
             parts.push("play a sound");
@@ -397,6 +398,98 @@ impl AlertRule {
     }
 }
 
+/// What a pop-up is drawn as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum PopupStyle {
+    /// Wiresight's own card, with buttons to act on the alert.
+    Wiresight,
+    /// A standard Windows notification, which also lands in the
+    /// notification centre.
+    Windows,
+    /// Both.
+    Both,
+}
+
+impl PopupStyle {
+    pub const ALL: [PopupStyle; 3] = [PopupStyle::Wiresight, PopupStyle::Windows, PopupStyle::Both];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PopupStyle::Wiresight => "Wiresight pop-up, with buttons",
+            PopupStyle::Windows => "Windows notification",
+            PopupStyle::Both => "Both",
+        }
+    }
+
+    pub fn own(self) -> bool {
+        matches!(self, PopupStyle::Wiresight | PopupStyle::Both)
+    }
+
+    pub fn windows(self) -> bool {
+        matches!(self, PopupStyle::Windows | PopupStyle::Both)
+    }
+}
+
+/// Screen corner for Wiresight's own pop-ups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Corner {
+    BottomRight,
+    BottomLeft,
+    TopRight,
+    TopLeft,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [
+        Corner::BottomRight,
+        Corner::BottomLeft,
+        Corner::TopRight,
+        Corner::TopLeft,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::BottomRight => "Bottom right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::TopRight => "Top right",
+            Corner::TopLeft => "Top left",
+        }
+    }
+}
+
+/// How pop-ups look and behave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Popups {
+    pub style: PopupStyle,
+    pub corner: Corner,
+    /// Seconds a pop-up stays up; 0 keeps it until it is closed. Pointing
+    /// at a pop-up keeps it up.
+    pub seconds: u32,
+    /// Most pop-ups on screen at once; older ones make way.
+    pub max_visible: u8,
+    /// Only alerts at or above this rating pop up.
+    pub min_severity: Severity,
+    /// Also pop up while the Wiresight window is in front.
+    pub when_window_active: bool,
+    /// Offer Block, Show and Mute buttons on the pop-up.
+    pub buttons: bool,
+}
+
+impl Default for Popups {
+    fn default() -> Self {
+        Popups {
+            style: PopupStyle::Wiresight,
+            corner: Corner::BottomRight,
+            seconds: 12,
+            max_visible: 3,
+            min_severity: Severity::Notice,
+            when_window_active: true,
+            buttons: true,
+        }
+    }
+}
+
 /// Alert settings, saved with the app's preferences.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -409,8 +502,10 @@ pub struct Config {
     /// Hours (0–23, local time) during which alerts are only listed:
     /// no messages, notifications, sounds or flashing.
     pub quiet_hours: Option<(u8, u8)>,
-    /// Master switch for Windows notifications.
+    /// Master switch for pop-ups.
     pub desktop_notifications: bool,
+    /// How pop-ups look and behave.
+    pub popups: Popups,
     /// Country codes (ISO 3166, such as `RU`) that raise
     /// [`ExternalKind::WatchedCountry`] when a program connects there.
     pub watched_countries: Vec<String>,
@@ -540,6 +635,7 @@ impl Default for Config {
             trusted_programs: Vec::new(),
             quiet_hours: None,
             desktop_notifications: true,
+            popups: Popups::default(),
             watched_countries: Vec::new(),
         }
     }
