@@ -104,10 +104,43 @@ fn axis_max(peak: f64) -> f64 {
     }
 }
 
-fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
+/// Points of a smooth curve through `points` (Catmull-Rom, a few steps
+/// between each pair), kept within `floor` so it never dips below zero.
+pub fn smooth(points: &[Pos2], floor: f32) -> Vec<Pos2> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    const STEPS: usize = 6;
+    let mut out = Vec::with_capacity(points.len() * STEPS);
+    for i in 0..points.len() - 1 {
+        let p0 = points[i.saturating_sub(1)];
+        let p1 = points[i];
+        let p2 = points[i + 1];
+        let p3 = points[(i + 2).min(points.len() - 1)];
+        for step in 0..STEPS {
+            let t = step as f32 / STEPS as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let blend = |a: f32, b: f32, c: f32, d: f32| {
+                0.5 * (2.0 * b
+                    + (c - a) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            let x = blend(p0.x, p1.x, p2.x, p3.x);
+            let y = blend(p0.y, p1.y, p2.y, p3.y).min(floor);
+            out.push(Pos2::new(x, y));
+        }
+    }
+    if let Some(last) = points.last() {
+        out.push(*last);
+    }
+    out
+}
+
+pub fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
     let mut mesh = Mesh::default();
-    let top = color.gamma_multiply(0.38);
-    let bottom = color.gamma_multiply(0.02);
+    let top = color.gamma_multiply(0.80);
+    let bottom = color.gamma_multiply(0.30);
     for (i, p) in points.iter().enumerate() {
         mesh.colored_vertex(*p, top);
         mesh.colored_vertex(Pos2::new(p.x, baseline), bottom);
@@ -168,15 +201,16 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
 
     let clip = painter.with_clip_rect(plot);
     for (color, pick) in [
-        (theme::DOWN, (|s: &Sample| s.down) as fn(&Sample) -> f64),
-        (theme::UP, |s: &Sample| s.up),
+        (theme::UP, (|s: &Sample| s.up) as fn(&Sample) -> f64),
+        (theme::DOWN, |s: &Sample| s.down),
     ] {
         let points: Vec<Pos2> = visible
             .iter()
             .map(|s| Pos2::new(x_of(s.at), y_of(pick(s))))
             .collect();
+        let points = smooth(&points, plot.bottom());
         clip.add(area(&points, plot.bottom(), color));
-        clip.line(points, Stroke::new(1.8, color));
+        clip.line(points, Stroke::new(1.5, color.gamma_multiply(1.0)));
     }
 
     // Read-out for the sample nearest the pointer.

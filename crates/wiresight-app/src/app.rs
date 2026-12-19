@@ -392,58 +392,70 @@ impl App {
         self.search.clear();
     }
 
+    /// One tab of the top bar: icon above its name, with an optional count.
     fn nav_button(&mut self, ui: &mut Ui, view: View, count: Option<(usize, Color32)>) {
         let selected = self.view == view;
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+        let label_font = FontId::new(
+            12.5,
+            if selected {
+                theme::semibold()
+            } else {
+                egui::FontFamily::Proportional
+            },
+        );
+        let label_width = ui
+            .painter()
+            .layout_no_wrap(view.label().to_owned(), label_font.clone(), TEXT)
+            .size()
+            .x;
+        let width = (label_width + 26.0).max(70.0);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(8), ACCENT.gamma_multiply(0.16));
+            painter.rect_filled(rect, CornerRadius::same(10), ACCENT.gamma_multiply(0.30));
         } else if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(8), theme::CARD);
+            painter.rect_filled(rect, CornerRadius::same(10), theme::CARD_HOVER);
         }
-        let color = if selected {
+        let color = if selected || response.hovered() {
             Color32::WHITE
-        } else if response.hovered() {
-            TEXT
         } else {
             MUTED
         };
-        let mut x = rect.left() + 14.0;
-        if self.has_icons {
+        let label_y = if self.has_icons {
             painter.text(
-                egui::pos2(x, rect.center().y),
-                egui::Align2::LEFT_CENTER,
+                egui::pos2(rect.center().x, rect.top() + 19.0),
+                egui::Align2::CENTER_CENTER,
                 view.icon(),
-                FontId::new(15.0, theme::icons()),
-                if selected { ACCENT } else { color },
+                FontId::new(18.0, theme::icons()),
+                if selected { theme::ACCENT_LIGHT } else { color },
             );
-            x += 30.0;
-        }
+            rect.top() + 41.0
+        } else {
+            rect.center().y
+        };
         painter.text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+            egui::pos2(rect.center().x, label_y),
+            egui::Align2::CENTER_CENTER,
             view.label(),
-            FontId::new(
-                14.0,
-                if selected {
-                    theme::semibold()
-                } else {
-                    egui::FontFamily::Proportional
-                },
-            ),
+            label_font,
             color,
         );
         if let Some((n, tint)) = count.filter(|(n, _)| *n > 0) {
-            let text = n.to_string();
-            let galley = painter.layout_no_wrap(text, FontId::new(11.5, theme::semibold()), tint);
-            let size = galley.size() + Vec2::new(14.0, 5.0);
-            let pill = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 12.0 - size.x, rect.center().y - size.y / 2.0),
+            // A round badge on the icon's top-right, as on a phone app.
+            let text = if n > 99 {
+                "99+".to_owned()
+            } else {
+                n.to_string()
+            };
+            let galley =
+                painter.layout_no_wrap(text, FontId::new(10.5, theme::semibold()), Color32::WHITE);
+            let size = Vec2::new((galley.size().x + 9.0).max(17.0), 17.0);
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(rect.center().x + 7.0, rect.top() + 4.0),
                 size,
             );
-            painter.rect_filled(pill, CornerRadius::same(99), tint.gamma_multiply(0.18));
-            painter.galley(pill.min + Vec2::new(7.0, 2.5), galley, tint);
+            painter.rect_filled(badge, CornerRadius::same(99), tint);
+            painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
         }
         if response.clicked() {
             self.view = view;
@@ -451,28 +463,8 @@ impl App {
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
+    /// The top bar: name, tabs, and status on the right.
     fn nav(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-            // A small mark: two traffic lines inside a rounded square.
-            let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(6), ACCENT.gamma_multiply(0.22));
-            let y = rect.center().y;
-            p.line(
-                vec![
-                    egui::pos2(rect.left() + 4.0, y + 3.0),
-                    egui::pos2(rect.left() + 9.0, y - 4.0),
-                    egui::pos2(rect.left() + 13.0, y + 1.0),
-                    egui::pos2(rect.right() - 4.0, y - 5.0),
-                ],
-                egui::Stroke::new(1.8, ACCENT),
-            );
-            ui.label(RichText::new(APP_NAME).size(16.0).family(theme::semibold()));
-        });
-        ui.add_space(18.0);
-
         let signs = crate::views::alerts::groups(&self.snapshot, &self.prefs.alerts);
         let unread = self.alert_state.engine.unacknowledged();
         let alerts = signs.iter().filter(|g| g.worst >= Severity::Alert).count();
@@ -482,71 +474,113 @@ impl App {
             .count();
         let attention = if alerts > 0 {
             Some((alerts + unread, theme::ALERT))
-        } else if warnings + unread > 0 {
-            Some((warnings + unread, theme::WARNING))
         } else {
-            Some((0, theme::WARNING))
+            Some((warnings + unread, theme::WARNING))
         };
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for view in View::ALL {
-            if view == View::Settings {
-                ui.add_space(10.0);
-                let (line, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(line, 0, BORDER);
-                ui.add_space(10.0);
-            }
-            let count = if view == View::Alerts {
-                attention
-            } else {
-                None
-            };
-            self.nav_button(ui, view, count);
-        }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            let (text, color, tip) = if self.snapshot.traffic_source.is_measuring() {
-                (
-                    "Measuring traffic",
-                    theme::OK,
-                    "Running as administrator: traffic is counted per program and per connection."
-                        .to_owned(),
-                )
-            } else {
-                (
-                    "Traffic per program off",
-                    theme::WARNING,
-                    match &self.snapshot.traffic_source {
-                        wiresight_core::TrafficSource::Unavailable { reason } => reason.clone(),
-                        wiresight_core::TrafficSource::Measuring => String::new(),
-                    },
-                )
-            };
-            let response = ui
-                .horizontal(|ui| {
-                    ui.add_space(8.0);
-                    widgets::dot(ui, color);
-                    ui.label(widgets::small(text));
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text(format!("{tip}\nClick for details."));
-            if response.clicked() {
-                self.view = View::Settings;
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                widgets::dot(ui, theme::OK);
-                ui.label(widgets::small("Local only"));
-            })
-            .response
-            .on_hover_text(
-                "Nothing leaves this computer unless you turn it on: VirusTotal checks \
-                 (file hashes only), address databases and registration lookups, \
-                 internet tests, active network scans (your own network only) and \
-                 reverse DNS lookups. Settings says what each one sends and to whom.",
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // The mark: a traffic line in a rounded square.
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(8), theme::UP);
+            p.rect_filled(
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
+                CornerRadius {
+                    nw: 8,
+                    ne: 8,
+                    sw: 0,
+                    se: 0,
+                },
+                theme::DOWN,
             );
+            let y = rect.center().y;
+            p.line(
+                vec![
+                    egui::pos2(rect.left() + 5.0, y + 4.0),
+                    egui::pos2(rect.left() + 11.0, y - 5.0),
+                    egui::pos2(rect.left() + 16.0, y + 2.0),
+                    egui::pos2(rect.right() - 5.0, y - 6.0),
+                ],
+                egui::Stroke::new(2.2, Color32::WHITE),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new(APP_NAME).size(17.0).family(theme::semibold()));
+            ui.add_space(22.0);
+
+            for view in View::ALL {
+                if view == View::Settings {
+                    continue;
+                }
+                let count = if view == View::Alerts {
+                    attention
+                } else {
+                    None
+                };
+                self.nav_button(ui, view, count);
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                self.nav_button(ui, View::Settings, None);
+                ui.add_space(4.0);
+                let measuring = self.snapshot.traffic_source.is_measuring();
+                let (color, tip) = if measuring {
+                    (
+                        theme::OK,
+                        "Measuring traffic: running as administrator, so traffic is counted \
+                         per program and per connection."
+                            .to_owned(),
+                    )
+                } else {
+                    (
+                        theme::WARNING,
+                        match &self.snapshot.traffic_source {
+                            wiresight_core::TrafficSource::Unavailable { reason } => {
+                                format!("Traffic per program is off: {reason}")
+                            }
+                            wiresight_core::TrafficSource::Measuring => String::new(),
+                        },
+                    )
+                };
+                let response = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(170.0, 48.0),
+                        Layout::top_down(Align::Max),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                widgets::dot(ui, theme::OK);
+                                ui.label(widgets::small("Local only"));
+                            })
+                            .response
+                            .on_hover_text(
+                                "Nothing leaves this computer unless you turn it on: VirusTotal \
+                             checks (file hashes only), address databases and registration \
+                             lookups, internet tests, active network scans (your own network \
+                             only) and reverse DNS lookups. Settings says what each one sends \
+                             and to whom.",
+                            );
+                            ui.horizontal(|ui| {
+                                widgets::dot(ui, color);
+                                ui.label(widgets::small(if measuring {
+                                    "Per-program traffic"
+                                } else {
+                                    "Per-program traffic off"
+                                }));
+                            })
+                            .response
+                        },
+                    )
+                    .inner
+                    .interact(Sense::click())
+                    .on_hover_text(format!("{tip}\nClick for details."));
+                if response.clicked() {
+                    self.settings_section = crate::views::settings::Section::Traffic;
+                    self.view = View::Settings;
+                }
+            });
         });
     }
 
@@ -644,14 +678,14 @@ impl eframe::App for App {
         self.run_tour(ui.ctx());
         self.show_toast(&ui.ctx().clone());
 
-        egui::Panel::left("nav")
-            .exact_size(216.0)
+        egui::Panel::top("nav")
+            .exact_size(72.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(SURFACE)
-                    .inner_margin(Margin::symmetric(12, 16)),
+                    .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| self.nav(ui));
 

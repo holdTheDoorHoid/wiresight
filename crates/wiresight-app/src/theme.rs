@@ -8,25 +8,30 @@ use eframe::egui::{
 };
 use wiresight_core::Severity;
 
-pub const BG: Color32 = Color32::from_rgb(14, 16, 22);
-pub const SURFACE: Color32 = Color32::from_rgb(20, 23, 31);
-pub const CARD: Color32 = Color32::from_rgb(26, 30, 40);
-pub const CARD_HOVER: Color32 = Color32::from_rgb(33, 38, 51);
-pub const BORDER: Color32 = Color32::from_rgb(40, 46, 61);
-pub const TEXT: Color32 = Color32::from_rgb(229, 233, 242);
-pub const MUTED: Color32 = Color32::from_rgb(142, 151, 173);
-pub const FAINT: Color32 = Color32::from_rgb(92, 100, 122);
-pub const ACCENT: Color32 = Color32::from_rgb(94, 160, 255);
-pub const DOWN: Color32 = Color32::from_rgb(56, 201, 176);
-pub const UP: Color32 = Color32::from_rgb(170, 140, 255);
-pub const OK: Color32 = Color32::from_rgb(70, 190, 125);
-pub const NOTICE: Color32 = Color32::from_rgb(110, 160, 230);
-pub const WARNING: Color32 = Color32::from_rgb(240, 176, 76);
-pub const ALERT: Color32 = Color32::from_rgb(245, 90, 84);
+// Deep indigo surfaces, from darkest to lightest.
+pub const DEEP: Color32 = Color32::from_rgb(52, 46, 110);
+pub const BG: Color32 = Color32::from_rgb(63, 56, 131);
+pub const SURFACE: Color32 = Color32::from_rgb(77, 67, 147);
+pub const CARD: Color32 = Color32::from_rgb(72, 64, 142);
+pub const CARD_HOVER: Color32 = Color32::from_rgb(86, 77, 160);
+pub const BORDER: Color32 = Color32::from_rgb(95, 85, 162);
+pub const TEXT: Color32 = Color32::from_rgb(242, 241, 252);
+pub const MUTED: Color32 = Color32::from_rgb(188, 186, 230);
+pub const FAINT: Color32 = Color32::from_rgb(140, 134, 200);
+pub const ACCENT: Color32 = Color32::from_rgb(97, 149, 249);
+pub const ACCENT_LIGHT: Color32 = Color32::from_rgb(150, 190, 255);
+/// Incoming traffic: blue.
+pub const DOWN: Color32 = Color32::from_rgb(98, 132, 240);
+/// Outgoing traffic: pink.
+pub const UP: Color32 = Color32::from_rgb(222, 115, 170);
+pub const OK: Color32 = Color32::from_rgb(92, 214, 142);
+pub const NOTICE: Color32 = Color32::from_rgb(120, 170, 252);
+pub const WARNING: Color32 = Color32::from_rgb(248, 188, 92);
+pub const ALERT: Color32 = Color32::from_rgb(240, 100, 112);
 
 pub const RADIUS: u8 = 10;
 /// Background of pop-up cards.
-pub const POPUP: Color32 = Color32::from_rgb(33, 38, 51);
+pub const POPUP: Color32 = Color32::from_rgb(77, 67, 147);
 
 /// Glyphs from Segoe MDL2 Assets, the icon font that ships with Windows.
 pub mod icon {
@@ -152,18 +157,18 @@ pub fn install(ctx: &egui::Context) -> bool {
         visuals.override_text_color = Some(TEXT);
         visuals.panel_fill = BG;
         visuals.window_fill = CARD;
-        visuals.extreme_bg_color = Color32::from_rgb(10, 12, 17);
-        visuals.faint_bg_color = Color32::from_rgb(19, 22, 30);
+        visuals.extreme_bg_color = DEEP;
+        visuals.faint_bg_color = Color32::from_rgb(68, 60, 138);
         visuals.hyperlink_color = ACCENT;
         visuals.warn_fg_color = WARNING;
         visuals.error_fg_color = ALERT;
-        visuals.selection.bg_fill = ACCENT.gamma_multiply(0.28);
+        visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
         visuals.selection.stroke = Stroke::new(1.0, ACCENT);
         visuals.window_corner_radius = CornerRadius::same(RADIUS);
         visuals.menu_corner_radius = CornerRadius::same(8);
         visuals.window_stroke = Stroke::new(1.0, BORDER);
 
-        let radius = CornerRadius::same(7);
+        let radius = CornerRadius::same(9);
         let w = &mut visuals.widgets;
         w.noninteractive.bg_fill = CARD;
         w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
@@ -174,13 +179,13 @@ pub fn install(ctx: &egui::Context) -> bool {
         w.inactive.bg_stroke = Stroke::new(1.0, BORDER);
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         w.inactive.corner_radius = radius;
-        w.hovered.bg_fill = Color32::from_rgb(44, 51, 68);
-        w.hovered.weak_bg_fill = Color32::from_rgb(44, 51, 68);
+        w.hovered.bg_fill = Color32::from_rgb(101, 91, 178);
+        w.hovered.weak_bg_fill = Color32::from_rgb(101, 91, 178);
         w.hovered.bg_stroke = Stroke::new(1.0, FAINT);
         w.hovered.fg_stroke = Stroke::new(1.0, Color32::WHITE);
         w.hovered.corner_radius = radius;
-        w.active.bg_fill = ACCENT.gamma_multiply(0.45);
-        w.active.weak_bg_fill = ACCENT.gamma_multiply(0.45);
+        w.active.bg_fill = ACCENT;
+        w.active.weak_bg_fill = ACCENT;
         w.active.bg_stroke = Stroke::new(1.0, ACCENT);
         w.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
         w.active.corner_radius = radius;
@@ -189,11 +194,11 @@ pub fn install(ctx: &egui::Context) -> bool {
         let table = &mut visuals.table;
         table.striped = false;
         table.header_fill = Color32::TRANSPARENT;
-        table.hovered_row_fill = Some(CARD);
-        table.selected_row_fill = Some(ACCENT.gamma_multiply(0.20));
+        table.hovered_row_fill = Some(CARD_HOVER);
+        table.selected_row_fill = Some(ACCENT.gamma_multiply(0.35));
         table.outer_stroke = Stroke::NONE;
         table.header_stroke = Stroke::new(1.0, BORDER);
-        table.row_stroke = Stroke::new(1.0, Color32::from_rgb(24, 28, 37));
+        table.row_stroke = Stroke::new(1.0, Color32::from_rgb(74, 66, 145));
         table.column_stroke = Stroke::NONE;
         table.cell_margin = Margin::symmetric(8, 0);
     });
