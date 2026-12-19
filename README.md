@@ -7,8 +7,9 @@ them, and whether any of them deserve a closer look. Think of it as a mix of
 GlassWire, Process Explorer and TCPView, with no account, no telemetry and no
 cloud service behind it.
 
-> **Status: early.** The monitor, per-program traffic and usage history work.
-> A firewall is planned and not built yet. See [Roadmap](#roadmap).
+> **Status: early.** The monitor, per-program traffic, usage history, alerts,
+> network discovery and internet tests work. The firewall is new and has had
+> little testing on real machines. See [Known limits](#known-limits).
 
 ## What it does today
 
@@ -37,7 +38,17 @@ cloud service behind it.
   (this PC, local network or internet), traffic rate and totals, age, hosted
   services, publisher and path. New connections are highlighted.
 - **Pause** freezes the lists so they hold still while you read them.
-- **Alerts** – plain-language findings, grouped by program:
+- **Alerts** – a list of what happened and when, driven by alert rules you
+  set in Settings. A rule watches for one thing and decides what to do:
+  list it, show a message, send a Windows notification, play a sound, flash
+  the taskbar, write a log file, or block the program with the firewall.
+  Rules can fire on a warning sign, a program or the whole PC going over a
+  rate or a data amount, a program going online for the first time, a new
+  open port, many connections or addresses at once, a firewall block, a new
+  device or spoofing signs on the network, an internet outage, slow speed or
+  packet loss, and connections to countries you choose. Quiet hours, trusted
+  programs and muted warning signs keep it calm. The built-in warning signs,
+  grouped by program, are:
   - a signature that does not verify
   - a Windows system name running from outside the Windows folder
   - an unsigned program talking to the network
@@ -47,6 +58,38 @@ cloud service behind it.
   - an inbound remote desktop session
   - a running program whose file is gone from disk
   - VirusTotal detections
+- **Firewall** – block or allow programs, addresses, networks and ports, from
+  the Firewall page or by right-clicking a program or connection. Three
+  modes: *Normal* (everything allowed unless a rule blocks it), *Lockdown*
+  (programs must be allowed first; new ones are listed for you to allow,
+  with safe exceptions so Windows keeps working) and *Block all* (one click
+  disconnects, one click undoes it). Rules can last for good, for an hour,
+  until Windows restarts or until Wiresight closes, and each one reads as a
+  sentence. More specific rules win, and the page shows the order and can
+  test which rule would decide a connection. Blocked attempts are logged
+  with "Allow this". *Remove all Wiresight rules*, or
+  `wiresight --firewall-off`, undoes everything.
+- **Network** – the devices on your local network: address, name (from
+  mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
+  the kind of device, and when it was first and last seen. Port scans of
+  your own devices with service names and banners, an audit of the ports
+  this PC leaves open with a plain-language risk note for each, and a list
+  of changes such as a new device, a newly opened port, or the router's
+  hardware address changing (a sign of spoofing). Scans only reach private
+  addresses on networks this PC is attached to.
+- **Internet** – scheduled tests of your connection: delay, jitter and loss
+  to your router, your provider and public servers; the route out; which DNS
+  server answers fastest and most reliably (and whether yours invents
+  answers); and download and upload speed with a bufferbloat grade. The
+  history shows averages, how often you get your plan's speed, a weekday ×
+  hour heatmap of slow times, and outages split into home network, provider
+  or DNS problems. Off until you turn it on, with interval, active hours,
+  data budget and "wait while the PC is busy" settings.
+- **Address information** – country, city, network owner and AS number for
+  remote addresses, from free DB-IP databases kept on this PC, and
+  registration details (organisation, abuse contact, address block, dates)
+  from the regional registries through RDAP, the successor to whois.
+  Reserved and special ranges are explained without any lookup.
 - **VirusTotal** – check any running program against VirusTotal with your own
   API key, by hand or automatically. Automatic checks are off by default and
   can cover every program, programs with sockets, programs talking to other
@@ -64,13 +107,24 @@ works and the app offers to restart as administrator.
 - No account, telemetry, crash reporting or update check.
 - Signature checks use this computer's certificate store and are set never to
   go online.
-- VirusTotal hash lookups are the only requests the app makes on its own
-  behalf: when you press the button, or automatically if you turn that on.
-  Nothing is sent until you add an API key.
+- Nothing leaves the PC until you ask for it. Each of these is off by
+  default and says in Settings what it sends and to whom:
+  - VirusTotal: file hashes (SHA-256), with your own API key.
+  - Address information: the DB-IP Lite databases are downloaded from
+    `download.db-ip.com` when you press Download, then used offline.
+    Registration lookups send an address to one of the five regional
+    registries (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), after reading which
+    one from `data.iana.org`.
+  - Internet tests: pings and DNS queries to the servers listed in Settings,
+    and speed tests to `speed.cloudflare.com` or a server you choose, within
+    a monthly data budget.
+  - Network: active scans reach only private addresses on your own
+    networks. The optional maker list comes from `standards-oui.ieee.org`.
 - Host names come from this PC's own DNS cache and send nothing. Reverse DNS
   lookups, which do send a query per address, are an opt-in setting.
 - The API key is kept in the Windows Credential Manager, not in a file.
-- Settings, usage history and saved VirusTotal answers are JSON files in
+- Settings, firewall rules, alert history, device history, internet test
+  results, usage history and saved VirusTotal answers are files in
   `%LOCALAPPDATA%\Wiresight`. History is kept for 7 days by default
   (0 to 90, or not saved at all).
 
@@ -99,8 +153,8 @@ Run the tests with `cargo test --workspace`.
 | Crate | Role | `unsafe` |
 | --- | --- | --- |
 | `wiresight-core` | Data model, detection rules, VirusTotal report parsing. No I/O. | forbidden |
-| `wiresight-win` | Every Windows API call: process table, image paths, Authenticode, Credential Manager, network event trace (ETW), services, DNS cache, elevation. | allowed, each block documented |
-| `wiresight-collect` | Background sampling, traffic attribution, usage history, host names, file hashing, the VirusTotal client and queue. | forbidden |
+| `wiresight-win` | Every Windows API call: process table, image paths, Authenticode, Credential Manager, network event trace (ETW), services, DNS cache, elevation, Windows Filtering Platform, ping, adapters and neighbour table, notifications. | allowed, each block documented |
+| `wiresight-collect` | Background sampling, traffic attribution, usage history, host names, file hashing, the VirusTotal client, alert rules, firewall rules, network discovery, address information and internet tests. | forbidden |
 | `wiresight-app` | The desktop interface (egui) and the command-line output. | forbidden |
 
 All `unsafe` code lives in `wiresight-win`. The other crates use
@@ -114,7 +168,14 @@ for monitoring.
 
 - **Per-program traffic needs administrator rights**, and counts from when the
   app started. Only one copy of the app can trace at a time.
-- **No blocking.** This build only observes.
+- **The firewall changes Windows only when the app runs as administrator.**
+  Rules made without it are saved and applied later. Rules that last "for
+  good" are kept by Windows after the app closes, so uninstalling should
+  start with `wiresight --firewall-off`. Wiresight's Allow rules cannot
+  override blocks set in Windows Defender Firewall. A rule on `svchost.exe`
+  covers every service it hosts.
+- The firewall, network scans and internet tests have been tested with unit
+  tests and on one PC, not yet widely on real networks.
 - Traffic through a VPN is counted twice in the machine-wide rate: once on the
   tunnel adapter and once on the physical one.
 - Without administrator rights, the owning user is unknown for processes that
@@ -128,10 +189,9 @@ for monitoring.
 1. Background service (Rust, least privilege) so traffic is measured without
    running the window as administrator, and "first time on the network"
    alerts.
-2. Firewall built on the Windows Filtering Platform from user mode, with its
-   own provider and sublayer and alerts when rules are tampered with.
+2. Firewall rules per Windows service and per Store app.
 3. Host names from DNS activity as it happens, and optional local blocklists.
-4. Process tree view and a list of devices on the local network.
+4. Process tree view.
 
 ## Related projects
 

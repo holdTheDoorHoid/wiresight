@@ -542,9 +542,10 @@ impl App {
             })
             .response
             .on_hover_text(
-                "Nothing leaves this computer except VirusTotal checks, which send \
-                 file hashes only (when you ask, or when you turn automatic checks on), \
-                 and reverse DNS lookups if you turn them on.",
+                "Nothing leaves this computer unless you turn it on: VirusTotal checks \
+                 (file hashes only), address databases and registration lookups, \
+                 internet tests, active network scans (your own network only) and \
+                 reverse DNS lookups. Settings says what each one sends and to whom.",
             );
         });
     }

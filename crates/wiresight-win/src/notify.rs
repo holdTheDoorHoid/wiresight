@@ -260,4 +260,17 @@ mod tests {
         let (day, hour, minute) = local_time();
         assert!(day < 7 && hour < 24 && minute < 60);
     }
+
+    #[test]
+    #[ignore = "shows a real Windows notification and plays a sound"]
+    fn shows_a_notification() {
+        let n = Notifier::new().expect("notification icon");
+        n.show(
+            "Wiresight test",
+            "If you can read this, notifications work.",
+            false,
+        );
+        warning_sound();
+        std::thread::sleep(std::time::Duration::from_secs(6));
+    }
 }

@@ -509,6 +509,24 @@ impl Default for Config {
                     toast.clone(),
                 ),
                 rule(
+                    10,
+                    "Connection quality",
+                    Severity::Notice,
+                    Trigger::External {
+                        kind: ExternalKind::PoorQuality,
+                    },
+                    toast.clone(),
+                ),
+                rule(
+                    11,
+                    "Slow connection",
+                    Severity::Notice,
+                    Trigger::External {
+                        kind: ExternalKind::SlowConnection,
+                    },
+                    toast.clone(),
+                ),
+                rule(
                     8,
                     "Program asks to connect",
                     Severity::Notice,

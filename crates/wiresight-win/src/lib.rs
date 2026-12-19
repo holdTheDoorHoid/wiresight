@@ -18,11 +18,11 @@ mod etw;
 #[cfg(windows)]
 mod icmp;
 #[cfg(windows)]
+mod localtime;
+#[cfg(windows)]
 mod neighbors;
 #[cfg(windows)]
 mod notify;
-#[cfg(windows)]
-mod localtime;
 #[cfg(windows)]
 mod process;
 #[cfg(windows)]
@@ -64,14 +64,14 @@ pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
 #[cfg(windows)]
+pub use localtime::utc_offset_minutes;
+#[cfg(windows)]
 pub use neighbors::{
     Neighbor, NeighborState, arp_request, neighbor_table, set_multicast_interface_v4,
     set_multicast_interface_v6,
 };
 #[cfg(windows)]
 pub use notify::{Notifier, local_time, warning_sound};
-#[cfg(windows)]
-pub use localtime::utc_offset_minutes;
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]

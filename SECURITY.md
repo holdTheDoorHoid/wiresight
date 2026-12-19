@@ -36,6 +36,24 @@ commit, what you did, and what happened.
   turns automatic checks on, and never without the user's own API key.
   Automatic checks are rate-limited, capped per day, and stop when the key
   is refused. Files are never uploaded.
+- **Every other outbound request is opt-in and documented in Settings.**
+  Address databases come from DB-IP over HTTPS, are checked before they
+  replace the old file, and are read with a bounds-checked reader of our
+  own that never trusts an offset. Registration (RDAP) lookups go over
+  HTTPS only to the five regional registries, follow redirects only between
+  them, and cap the reply size. Speed tests use HTTPS only. Every reply,
+  file and packet from the network (DNS, mDNS, SSDP, NetBIOS, banners) is
+  treated as hostile: lengths are checked, sizes and times are capped, and
+  parsing never panics.
+- **Scans stay on your own network.** Active probes are refused for any
+  address that is not private, link-local or loopback on a network this PC
+  is attached to, and are rate-limited.
+- **The firewall changes only its own rules.** It uses the Windows Filtering
+  Platform from user mode with its own provider and sublayer, makes every
+  change inside a transaction, and removes only filters tagged with its own
+  provider. Lockdown keeps built-in exceptions so Windows networking keeps
+  working. "Remove all Wiresight rules" and `wiresight --firewall-off`
+  undo everything; changes made by other programs are detected and undone.
 - **Host names send nothing by default.** They are read from the Windows DNS
   cache through WMI on the local machine. Reverse DNS lookups are a separate
   opt-in setting and are spaced out.
@@ -55,5 +73,7 @@ commit, what you did, and what happened.
 - A process running as administrator can hide from, or lie to, any user-mode
   monitor. This tool does not defend against that.
 - A valid signature says who signed a file, not that the file is safe.
+- Firewall rules that last "for good" stay in force after the app closes,
+  by design. Any program running as administrator can remove them.
 - Release binaries are not code-signed yet, so Windows SmartScreen will warn
   about them, and the app flags itself as unsigned.

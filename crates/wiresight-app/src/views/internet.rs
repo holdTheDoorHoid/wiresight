@@ -23,6 +23,7 @@ use crate::app::{App, View};
 use crate::format;
 use crate::theme::{self, BORDER, FAINT, MUTED};
 use crate::widgets::{self, card};
+use wiresight_collect::alerting::{External, ExternalKind};
 
 /// Rows shown in the history list.
 const HISTORY_ROWS: usize = 200;
@@ -1693,23 +1694,76 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         let mut toasts = Vec::new();
+        let mut alerts = Vec::new();
         for e in service.events_since(page.event_seq) {
             page.event_seq = page.event_seq.max(e.seq);
+            // Problems go to the alert rules, which decide how to say so.
+            let alert = |kind, subject: &str, message: String| External {
+                kind,
+                subject: subject.to_owned(),
+                message,
+                pid: None,
+                exe: None,
+            };
             match e.event {
                 QualityEvent::TestFinished { kind, manual: true } => {
                     toasts.push(format!("{} test finished", kind.label()));
                 }
-                QualityEvent::OutageStarted { kind, .. } => toasts.push(match kind {
-                    OutageKind::Local => "Internet down: your home network is not answering".into(),
-                    OutageKind::Provider => "Internet down on the provider's side".into(),
-                    OutageKind::Dns => "Name lookups (DNS) are failing".into(),
-                }),
-                QualityEvent::OutageEnded { start, end, .. } => toasts.push(format!(
-                    "Internet back after {}",
-                    duration_text(end.saturating_sub(start))
+                QualityEvent::OutageStarted { kind, .. } => alerts.push(alert(
+                    ExternalKind::Outage,
+                    "Internet down",
+                    match kind {
+                        OutageKind::Local => {
+                            "Your home network (the router) is not answering.".into()
+                        }
+                        OutageKind::Provider => {
+                            "The router answers but the internet does not: the problem is on \
+                             the provider's side."
+                                .into()
+                        }
+                        OutageKind::Dns => {
+                            "The internet answers but name lookups (DNS) are failing.".into()
+                        }
+                    },
+                )),
+                QualityEvent::OutageEnded { start, end, .. } => alerts.push(alert(
+                    ExternalKind::Outage,
+                    "Internet back",
+                    format!(
+                        "The connection is back after {}.",
+                        duration_text(end.saturating_sub(start))
+                    ),
+                )),
+                QualityEvent::SpeedBelowPlan {
+                    down_mbps,
+                    plan_down_mbps,
+                    ..
+                } => alerts.push(alert(
+                    ExternalKind::SlowConnection,
+                    "Slow connection",
+                    format!(
+                        "A speed test measured {down_mbps:.0} Mbps down, well below your \
+                         plan's {plan_down_mbps:.0} Mbps."
+                    ),
+                )),
+                QualityEvent::HighLoss { loss_pct } => alerts.push(alert(
+                    ExternalKind::PoorQuality,
+                    "Packet loss",
+                    format!("{loss_pct:.0}% of test packets were lost."),
+                )),
+                QualityEvent::DnsFailing { servers } => alerts.push(alert(
+                    ExternalKind::PoorQuality,
+                    "DNS failing",
+                    format!(
+                        "This PC's DNS servers ({}) failed most lookups in the test.",
+                        servers.join(", ")
+                    ),
                 )),
                 _ => {}
             }
+        }
+        for event in alerts {
+            self.raise_alert(event);
         }
         if let Some(text) = toasts.pop() {
             self.notify(text);
