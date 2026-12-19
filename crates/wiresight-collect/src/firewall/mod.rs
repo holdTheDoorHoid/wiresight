@@ -10,23 +10,38 @@
 //! - [`log`]: blocked connections, grouped and bounded.
 //! - [`Firewall`]: the background thread that keeps Windows in step and
 //!   records what was blocked.
+//! - [`learn`]: learning mode, which allows programs seen going online.
+//! - [`profiles`]: what well-known programs and parts of Windows need, and
+//!   the malware port list.
+//! - [`feeds`]: threat lists (opt-in downloads), their lookups and the
+//!   addresses they block.
+//! - [`ranges`]: address sets as merged ranges.
+//! - [`tamper`]: noticing changes to the hosts file and the rules file.
 
 mod engine;
+pub mod feeds;
+pub mod learn;
 pub mod log;
 pub mod plan;
+pub mod profiles;
+pub mod ranges;
 pub mod reconcile;
 pub mod rule;
 pub mod store;
+pub mod tamper;
 
 use serde::{Deserialize, Serialize};
 
 pub use engine::{EngineState, Event, Firewall, Status, emergency_off};
+pub use feeds::FeedService;
 pub use log::{BlockLog, Blocked};
 pub use plan::{Builtin, Builtins, Cause, Mode};
+pub use ranges::RangeSet;
 pub use rule::{
-    Action, Attempt, Direction, Lifetime, PortRange, Protocol, Remote, Rule, SYSTEM_PROGRAM, Scope,
+    Action, Attempt, Direction, Lifetime, Origin, PortRange, Protocol, Remote, Rule,
+    SYSTEM_PROGRAM, Scope,
 };
-pub use store::{BlockAll, RuleFile};
+pub use store::{BlockAll, Learning, RuleFile};
 
 /// Mode to use when Wiresight starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -68,6 +83,17 @@ pub struct Config {
     pub confirm_system: bool,
     /// Exceptions that keep Windows working in lockdown.
     pub lockdown_allow: Builtins,
+    /// Block ports often used by remote-control malware.
+    pub block_malware_ports: bool,
+    /// Threat lists: which are on, alert or block, and exceptions.
+    pub threat_lists: feeds::Settings,
+    /// Report changes to the Windows hosts file.
+    pub watch_hosts: bool,
+    /// Put the rules file back if another program changes it.
+    pub guard_rules_file: bool,
+    /// Learning mode: how long, in minutes, and whether lockdown follows.
+    pub learn_minutes: u32,
+    pub learn_then_lockdown: bool,
 }
 
 impl Default for Config {
@@ -80,6 +106,12 @@ impl Default for Config {
             notify_new_program: true,
             confirm_system: true,
             lockdown_allow: Builtins::default(),
+            block_malware_ports: false,
+            threat_lists: feeds::Settings::default(),
+            watch_hosts: true,
+            guard_rules_file: true,
+            learn_minutes: 60,
+            learn_then_lockdown: true,
         }
     }
 }
