@@ -22,6 +22,7 @@ use crate::format;
 use crate::theme::{self, FAINT, MUTED, SURFACE, icon};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
+use wiresight_collect::alerting::{External, ExternalKind};
 
 /// The parts of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1710,24 +1711,35 @@ impl App {
         let newest = view.events.last().map_or(0, |e| e.id);
         let since = *self.network_page.announced.get_or_insert(newest);
         let config = &self.prefs.discovery;
-        let fresh: Vec<String> = view
+        let fresh: Vec<External> = view
             .events
             .iter()
             .filter(|e| e.id > since)
-            .filter(|e| match e.kind {
-                discovery::EventKind::NewDevice { .. } => config.notify_new_device,
-                discovery::EventKind::PortOpened { .. } => config.notify_new_ports,
-                _ if e.is_anomaly() => config.notify_anomalies,
-                _ => false,
+            .filter_map(|e| {
+                let kind = match e.kind {
+                    discovery::EventKind::NewDevice { .. } if config.notify_new_device => {
+                        ExternalKind::NewDevice
+                    }
+                    discovery::EventKind::PortOpened { .. } if config.notify_new_ports => {
+                        ExternalKind::DevicePortOpened
+                    }
+                    _ if e.is_anomaly() && config.notify_anomalies => ExternalKind::NetworkAnomaly,
+                    _ => return None,
+                };
+                Some(External {
+                    kind,
+                    subject: e.title(),
+                    message: e.detail(),
+                    pid: None,
+                    exe: None,
+                })
             })
-            .map(Event::title)
             .collect();
         self.network_page.announced = Some(newest.max(since));
         self.network_page.view = view;
-        match fresh.len() {
-            0 => {}
-            1 => self.notify(fresh[0].clone()),
-            n => self.notify(format!("{} and {} more network changes", fresh[0], n - 1)),
+        // The alert rules decide how each change is announced.
+        for event in fresh {
+            self.raise_alert(event);
         }
     }
 }

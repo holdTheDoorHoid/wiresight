@@ -27,6 +27,7 @@ use crate::theme::{self, FAINT, MUTED};
 use crate::views::processes::RowAction;
 use crate::views::table::{ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
+use wiresight_collect::alerting::{External, ExternalKind};
 
 const BLOCK: Color32 = theme::ALERT;
 const ALLOW: Color32 = theme::OK;
@@ -373,7 +374,7 @@ pub(crate) struct Page {
     // and at least once a second.
     revision: u64,
     loaded: Option<Instant>,
-    file: RuleFile,
+    pub(crate) file: RuleFile,
     status: Status,
     blocked: Vec<Blocked>,
     last_hour: u64,
@@ -834,11 +835,41 @@ impl App {
         }
         let events = fw.take_events();
         page.refresh();
-        if let Some(first) = events.first() {
-            let text = event_text(first);
-            let text = match events.len() {
-                1 => text,
-                n => format!("{text} (and {} more firewall notices)", n - 1),
+        // Blocked connections go to the alert rules, which decide how to
+        // tell the user; the firewall's own state changes are shown here.
+        let mut notices = Vec::new();
+        for event in &events {
+            let (kind, b) = match event {
+                Event::Blocked(b) => (ExternalKind::FirewallBlocked, b),
+                Event::NewProgram(b) => (ExternalKind::FirewallNewProgram, b),
+                other => {
+                    notices.push(event_text(other));
+                    continue;
+                }
+            };
+            let pid = b.program.as_deref().and_then(|exe| {
+                self.snapshot
+                    .processes
+                    .iter()
+                    .find(|p| p.info.exe.as_deref() == Some(exe))
+                    .map(|p| p.info.pid)
+            });
+            let subject = match b.remote {
+                Some(ip) => format!("{} → {ip}", b.name()),
+                None => b.name(),
+            };
+            self.raise_alert(External {
+                kind,
+                subject,
+                message: event_text(event),
+                pid,
+                exe: b.program.clone(),
+            });
+        }
+        if let Some(first) = notices.first() {
+            let text = match notices.len() {
+                1 => first.clone(),
+                n => format!("{first} (and {} more firewall notices)", n - 1),
             };
             self.notify(text);
         }

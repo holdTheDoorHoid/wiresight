@@ -500,6 +500,15 @@ impl Default for Config {
                     toast.clone(),
                 ),
                 rule(
+                    9,
+                    "Device opened a port",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::DevicePortOpened,
+                    },
+                    toast.clone(),
+                ),
+                rule(
                     8,
                     "Program asks to connect",
                     Severity::Notice,

@@ -38,8 +38,6 @@ pub(crate) struct AlertState {
     notifier: Option<Notifier>,
     notifier_failed: bool,
     pending: Vec<External>,
-    /// Programs an alert asked the firewall to block, not yet handled.
-    pub blocks: Vec<PathBuf>,
 }
 
 impl AlertState {
@@ -53,7 +51,6 @@ impl AlertState {
             notifier: None,
             notifier_failed: false,
             pending: Vec::new(),
-            blocks: Vec::new(),
         }
     }
 }
@@ -327,7 +324,7 @@ impl App {
             if r.block_program
                 && let Some(exe) = &event.exe
             {
-                block.push(exe.clone());
+                block.push((exe.clone(), event.rule_name.clone()));
             }
             if quiet {
                 continue;
@@ -362,8 +359,8 @@ impl App {
                 egui::UserAttentionType::Informational,
             ));
         }
-        for exe in block {
-            self.block_from_alert(&exe);
+        for (exe, rule_name) in block {
+            self.block_from_alert(&exe, &rule_name);
         }
         ctx.request_repaint();
     }
@@ -413,11 +410,27 @@ impl App {
         }
     }
 
-    /// The "block the program" response: handed to the firewall.
-    fn block_from_alert(&mut self, exe: &Path) {
-        if !self.alert_state.blocks.iter().any(|p| p == exe) {
-            self.alert_state.blocks.push(exe.to_path_buf());
+    /// The "block the program" response: a firewall rule, unless the
+    /// program is already blocked. Programs that ship with Windows are
+    /// still confirmed first when the firewall settings ask for that.
+    fn block_from_alert(&mut self, exe: &Path, rule_name: &str) {
+        use wiresight_collect::firewall::{Action, Rule};
+        let already = self.firewall_page.file.rules.iter().any(|r| {
+            r.action == Action::Block
+                && r.enabled
+                && r.remote.is_none()
+                && r.program.as_deref().is_some_and(|p| p == exe)
+        });
+        if already {
+            return;
         }
+        self.firewall_request(crate::views::firewall::Request::Add(Rule {
+            action: Action::Block,
+            program: Some(exe.to_path_buf()),
+            note: format!("Added by the alert rule \u{201c}{rule_name}\u{201d}"),
+            created: Self::wall_clock(),
+            ..Rule::default()
+        }));
     }
 
     pub(crate) fn alerts(&mut self, ui: &mut Ui) {
