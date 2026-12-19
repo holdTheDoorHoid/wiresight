@@ -5,9 +5,13 @@
 
 mod collector;
 pub mod config;
+pub mod discovery;
+pub mod firewall;
 mod hash;
 mod hosts;
 mod images;
+pub mod intel;
+pub mod quality;
 pub mod usage;
 pub mod virustotal;
 

@@ -40,6 +40,49 @@ fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// A part of Settings, picked from the bar at the top.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Section {
+    #[default]
+    Display,
+    VirusTotal,
+    Traffic,
+    Firewall,
+    Alerts,
+    Network,
+    Internet,
+    RemoteInfo,
+    Privacy,
+}
+
+impl Section {
+    const ALL: [Section; 9] = [
+        Section::Display,
+        Section::VirusTotal,
+        Section::Traffic,
+        Section::Firewall,
+        Section::Alerts,
+        Section::Network,
+        Section::Internet,
+        Section::RemoteInfo,
+        Section::Privacy,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::Display => "Display",
+            Section::VirusTotal => "VirusTotal",
+            Section::Traffic => "Traffic & history",
+            Section::Firewall => "Firewall",
+            Section::Alerts => "Alerts",
+            Section::Network => "Network scan",
+            Section::Internet => "Internet tests",
+            Section::RemoteInfo => "Address lookup",
+            Section::Privacy => "Privacy & about",
+        }
+    }
+}
+
 impl App {
     pub(crate) fn settings(&mut self, ui: &mut Ui) {
         self.header(
@@ -48,43 +91,50 @@ impl App {
             "Preferences are kept on this computer and saved as you change them",
             false,
         );
+        ui.horizontal_wrapped(|ui| {
+            for section in Section::ALL {
+                ui.selectable_value(&mut self.settings_section, section, section.label());
+            }
+        });
+        ui.add_space(10.0);
+        if let Some(e) = &self.prefs_error {
+            ui.label(
+                RichText::new(format!("Settings could not be saved: {e}")).color(theme::WARNING),
+            );
+        }
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_max_width(760.0);
-                if let Some(e) = &self.prefs_error {
-                    ui.label(
-                        RichText::new(format!("Settings could not be saved: {e}"))
-                            .color(theme::WARNING),
-                    );
-                }
-
+                ui.set_max_width(820.0);
+                let section = self.settings_section;
                 card(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    self.virustotal_key(ui);
-                });
-                ui.add_space(6.0);
-                card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    self.virustotal_auto(ui);
-                });
-                ui.add_space(6.0);
-                card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    self.traffic_settings(ui);
-                });
-                ui.add_space(6.0);
-                card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    self.display_settings(ui);
-                });
-                ui.add_space(6.0);
-                card(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    self.privacy(ui);
+                    match section {
+                        Section::Display => self.display_settings(ui),
+                        Section::VirusTotal => {
+                            self.virustotal_key(ui);
+                            ui.add_space(12.0);
+                            ui.separator();
+                            ui.add_space(8.0);
+                            self.virustotal_auto(ui);
+                        }
+                        Section::Traffic => self.traffic_settings(ui),
+                        Section::Firewall => self.firewall_settings(ui),
+                        Section::Alerts => self.alert_settings(ui),
+                        Section::Network => self.network_settings(ui),
+                        Section::Internet => self.internet_settings(ui),
+                        Section::RemoteInfo => self.remote_settings(ui),
+                        Section::Privacy => self.privacy(ui),
+                    }
                 });
             });
+    }
+
+    /// Alert thresholds and responses.
+    fn alert_settings(&mut self, ui: &mut Ui) {
+        section(ui, "Alerts", "");
+        ui.label(widgets::muted("Nothing to set yet."));
     }
 
     fn virustotal_key(&mut self, ui: &mut Ui) {

@@ -376,6 +376,12 @@ impl App {
                                     action = Some(RowAction::Copied("Row copied"));
                                     ui.close();
                                 }
+                                crate::views::firewall::connection_menu(
+                                    ui,
+                                    socket,
+                                    entry.process,
+                                    &mut action,
+                                );
                                 if let Some(process) = entry.process {
                                     ui.separator();
                                     process_menu(ui, process, vt_ready, &mut action);
@@ -391,6 +397,7 @@ impl App {
                 self.notify("Queued for VirusTotal");
             }
             Some(RowAction::Copied(what)) => self.notify(what),
+            Some(RowAction::Firewall(request)) => self.firewall_request(request),
             None => {}
         }
         if let Some(pid) = clicked {

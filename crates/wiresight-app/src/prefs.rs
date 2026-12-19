@@ -123,6 +123,10 @@ pub struct Prefs {
     pub usage_sort: (UsageCol, bool),
     /// Window of the per-program chart in the detail panel.
     pub detail_window: UsageWindow,
+    pub firewall: wiresight_collect::firewall::Config,
+    pub discovery: wiresight_collect::discovery::Config,
+    pub intel: wiresight_collect::intel::Config,
+    pub quality: wiresight_collect::quality::Config,
 }
 
 impl Default for Prefs {
@@ -141,6 +145,10 @@ impl Default for Prefs {
             traffic_window: UsageWindow::Hour1,
             usage_sort: (UsageCol::Total, true),
             detail_window: UsageWindow::Min15,
+            firewall: Default::default(),
+            discovery: Default::default(),
+            intel: Default::default(),
+            quality: Default::default(),
         }
     }
 }

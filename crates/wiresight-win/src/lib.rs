@@ -14,6 +14,8 @@ mod elevation;
 #[cfg(windows)]
 mod etw;
 #[cfg(windows)]
+mod icmp;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod services;
@@ -46,6 +48,8 @@ pub use dns::{init_com_security, names_from_cache, reverse_lookup};
 pub use elevation::{is_elevated, run_elevated};
 #[cfg(windows)]
 pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
+#[cfg(windows)]
+pub use icmp::{PingOptions, PingOutcome, ping};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]

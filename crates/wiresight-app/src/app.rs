@@ -25,20 +25,26 @@ const USAGE_EVERY: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Overview,
-    Traffic,
-    Processes,
-    Connections,
     Alerts,
+    Traffic,
+    Connections,
+    Processes,
+    Firewall,
+    Network,
+    Internet,
     Settings,
 }
 
 impl View {
-    const ALL: [View; 6] = [
+    const ALL: [View; 9] = [
         View::Overview,
-        View::Traffic,
-        View::Processes,
-        View::Connections,
         View::Alerts,
+        View::Traffic,
+        View::Connections,
+        View::Processes,
+        View::Firewall,
+        View::Network,
+        View::Internet,
         View::Settings,
     ];
 
@@ -49,6 +55,9 @@ impl View {
             View::Processes => "Processes",
             View::Connections => "Connections",
             View::Alerts => "Alerts",
+            View::Firewall => "Firewall",
+            View::Network => "Network",
+            View::Internet => "Internet",
             View::Settings => "Settings",
         }
     }
@@ -60,6 +69,9 @@ impl View {
             View::Processes => icon::PROCESSES,
             View::Connections => icon::CONNECTIONS,
             View::Alerts => icon::ALERTS,
+            View::Firewall => icon::FIREWALL,
+            View::Network => icon::NETWORK,
+            View::Internet => icon::INTERNET,
             View::Settings => icon::SETTINGS,
         }
     }
@@ -90,9 +102,12 @@ struct Tour {
     saving: Arc<AtomicBool>,
 }
 
-const TOUR: [(&str, View); 6] = [
+const TOUR: [(&str, View); 9] = [
     ("overview", View::Overview),
     ("traffic", View::Traffic),
+    ("firewall", View::Firewall),
+    ("network", View::Network),
+    ("internet", View::Internet),
     ("processes", View::Processes),
     ("connections", View::Connections),
     ("alerts", View::Alerts),
@@ -125,6 +140,11 @@ pub struct App {
     pub(crate) restart_error: Option<String>,
     /// A message shown briefly at the bottom of the window.
     pub(crate) toast: Option<(Instant, String)>,
+    pub(crate) settings_section: crate::views::settings::Section,
+    pub(crate) firewall_page: crate::views::firewall::Page,
+    pub(crate) network_page: crate::views::network::Page,
+    pub(crate) internet_page: crate::views::internet::Page,
+    pub(crate) remote_page: crate::views::remote::Page,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -145,7 +165,13 @@ impl App {
         )
         .map_err(|e| e.to_string())?;
         let snapshot = collector.snapshot();
+        let ctx = &cc.egui_ctx;
         Ok(App {
+            settings_section: crate::views::settings::Section::default(),
+            firewall_page: crate::views::firewall::Page::new(ctx, &prefs),
+            network_page: crate::views::network::Page::new(ctx, &prefs),
+            internet_page: crate::views::internet::Page::new(ctx, &prefs),
+            remote_page: crate::views::remote::Page::new(ctx, &prefs),
             collector,
             snapshot,
             view: View::Overview,
@@ -581,6 +607,11 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.sync_prefs();
         self.pull_snapshot();
+        let ctx = ui.ctx().clone();
+        self.firewall_tick(&ctx);
+        self.network_tick(&ctx);
+        self.internet_tick(&ctx);
+        self.remote_tick(&ctx);
         self.run_tour(ui.ctx());
         self.show_toast(&ui.ctx().clone());
 
@@ -614,6 +645,9 @@ impl eframe::App for App {
             .show(ui, |ui| match self.view {
                 View::Overview => self.overview(ui),
                 View::Traffic => self.traffic(ui),
+                View::Firewall => self.firewall(ui),
+                View::Network => self.network(ui),
+                View::Internet => self.internet(ui),
                 View::Processes => self.processes(ui),
                 View::Connections => self.connections(ui),
                 View::Alerts => self.alerts(ui),

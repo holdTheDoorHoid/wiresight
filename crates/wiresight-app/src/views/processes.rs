@@ -291,6 +291,7 @@ pub(crate) fn open_folder(path: &Path) {
 pub(crate) enum RowAction {
     VirusTotal(PathBuf),
     Copied(&'static str),
+    Firewall(crate::views::firewall::Request),
 }
 
 /// Right-click menu entries for a process.
@@ -338,6 +339,7 @@ pub(crate) fn process_menu(
             ui.close();
         }
     }
+    crate::views::firewall::process_menu(ui, process, action);
 }
 
 impl App {
@@ -480,6 +482,7 @@ impl App {
                 self.notify("Queued for VirusTotal");
             }
             Some(RowAction::Copied(what)) => self.notify(what),
+            Some(RowAction::Firewall(request)) => self.firewall_request(request),
             None => {}
         }
         if let Some(pid) = clicked {
