@@ -4192,6 +4192,7 @@ dependencies = [
 name = "wiresight-collect"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "netstat2",
  "serde",
  "serde_json",

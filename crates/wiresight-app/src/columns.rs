@@ -225,6 +225,10 @@ pub enum ConnCol {
     RemotePort,
     Host,
     Reach,
+    Country,
+    Place,
+    Org,
+    Asn,
     Down,
     Up,
     TotalDown,
@@ -236,7 +240,7 @@ pub enum ConnCol {
 }
 
 impl ConnCol {
-    pub const DEFAULT: [ConnCol; 10] = [
+    pub const DEFAULT: [ConnCol; 12] = [
         ConnCol::Program,
         ConnCol::Protocol,
         ConnCol::State,
@@ -244,6 +248,8 @@ impl ConnCol {
         ConnCol::RemoteAddress,
         ConnCol::RemotePort,
         ConnCol::Reach,
+        ConnCol::Country,
+        ConnCol::Org,
         ConnCol::Down,
         ConnCol::Up,
         ConnCol::Age,
@@ -262,6 +268,10 @@ impl TableColumn for ConnCol {
         ConnCol::RemotePort,
         ConnCol::Host,
         ConnCol::Reach,
+        ConnCol::Country,
+        ConnCol::Place,
+        ConnCol::Org,
+        ConnCol::Asn,
         ConnCol::Down,
         ConnCol::Up,
         ConnCol::TotalDown,
@@ -284,6 +294,10 @@ impl TableColumn for ConnCol {
             ConnCol::RemotePort => "Remote port",
             ConnCol::Host => "Host name",
             ConnCol::Reach => "Reach",
+            ConnCol::Country => "Country",
+            ConnCol::Place => "City / region",
+            ConnCol::Org => "ISP / organisation",
+            ConnCol::Asn => "ASN",
             ConnCol::Down => "Down",
             ConnCol::Up => "Up",
             ConnCol::TotalDown => "Total down",
@@ -307,6 +321,10 @@ impl TableColumn for ConnCol {
             ConnCol::RemotePort => "Port of the other end",
             ConnCol::Host => "Name of the other end, when known",
             ConnCol::Reach => "This PC, the local network, or the internet",
+            ConnCol::Country => "Country of the other end (offline database)",
+            ConnCol::Place => "City and region of the other end (offline database)",
+            ConnCol::Org => "Internet provider or company running the other end's network",
+            ConnCol::Asn => "Autonomous system number of the other end's network",
             ConnCol::Down => "Download rate on this connection",
             ConnCol::Up => "Upload rate on this connection",
             ConnCol::TotalDown => "Downloaded on this connection",
@@ -327,6 +345,10 @@ impl TableColumn for ConnCol {
             ConnCol::LocalAddress | ConnCol::RemoteAddress => 150.0,
             ConnCol::Host => 200.0,
             ConnCol::Reach => 100.0,
+            ConnCol::Country => 120.0,
+            ConnCol::Place => 160.0,
+            ConnCol::Org => 190.0,
+            ConnCol::Asn => 76.0,
             ConnCol::Age => 70.0,
             ConnCol::Services => 200.0,
             ConnCol::Publisher => 170.0,
@@ -346,6 +368,7 @@ impl TableColumn for ConnCol {
                 | ConnCol::TotalDown
                 | ConnCol::TotalUp
                 | ConnCol::Age
+                | ConnCol::Asn
         )
     }
 
