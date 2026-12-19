@@ -249,7 +249,7 @@ impl App {
             }
             Card::Attention => {
                 let all = title(ui, "Needs attention", Some("View all"));
-                let flagged = groups(snapshot);
+                let flagged = groups(snapshot, &self.prefs.alerts);
                 if flagged.is_empty() {
                     ui.add_space(8.0);
                     ui.label(widgets::muted("Nothing has been flagged."));

@@ -3,6 +3,7 @@
 //! Everything here is safe Rust. Calls into Windows go through `wiresight-win`.
 #![forbid(unsafe_code)]
 
+pub mod alerting;
 mod collector;
 pub mod config;
 pub mod discovery;

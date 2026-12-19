@@ -127,6 +127,7 @@ pub struct Prefs {
     pub discovery: wiresight_collect::discovery::Config,
     pub intel: wiresight_collect::intel::Config,
     pub quality: wiresight_collect::quality::Config,
+    pub alerts: wiresight_collect::alerting::Config,
 }
 
 impl Default for Prefs {
@@ -149,6 +150,7 @@ impl Default for Prefs {
             discovery: Default::default(),
             intel: Default::default(),
             quality: Default::default(),
+            alerts: Default::default(),
         }
     }
 }

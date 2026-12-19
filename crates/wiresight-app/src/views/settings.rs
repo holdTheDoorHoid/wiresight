@@ -12,7 +12,7 @@ use crate::theme;
 use crate::views::overview::card_toggles;
 use crate::widgets::{self, card};
 
-fn section(ui: &mut Ui, title: &str, explain: &str) {
+pub(crate) fn section(ui: &mut Ui, title: &str, explain: &str) {
     ui.label(widgets::strong(title).size(16.0));
     if !explain.is_empty() {
         ui.add(egui::Label::new(widgets::muted(explain)).wrap());
@@ -20,13 +20,13 @@ fn section(ui: &mut Ui, title: &str, explain: &str) {
     ui.add_space(4.0);
 }
 
-fn sub(ui: &mut Ui, title: &str) {
+pub(crate) fn sub(ui: &mut Ui, title: &str) {
     ui.add_space(8.0);
     ui.label(widgets::strong(title));
 }
 
 /// A labelled row: a fixed-width label, then the control.
-fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
             egui::Vec2::new(230.0, 22.0),
@@ -129,12 +129,6 @@ impl App {
                     }
                 });
             });
-    }
-
-    /// Alert thresholds and responses.
-    fn alert_settings(&mut self, ui: &mut Ui) {
-        section(ui, "Alerts", "");
-        ui.label(widgets::muted("Nothing to set yet."));
     }
 
     fn virustotal_key(&mut self, ui: &mut Ui) {

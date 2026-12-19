@@ -16,6 +16,8 @@ mod etw;
 #[cfg(windows)]
 mod icmp;
 #[cfg(windows)]
+mod notify;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod services;
@@ -50,6 +52,8 @@ pub use elevation::{is_elevated, run_elevated};
 pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
+#[cfg(windows)]
+pub use notify::{Notifier, local_time, warning_sound};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]
@@ -113,6 +117,26 @@ mod fallback {
     }
     pub fn reverse_lookup(_ip: std::net::IpAddr) -> Option<String> {
         None
+    }
+    #[derive(Debug)]
+    pub struct Notifier;
+    impl Notifier {
+        pub fn new() -> Option<Self> {
+            None
+        }
+        pub fn show(&self, _title: &str, _body: &str, _warning: bool) {}
+    }
+    pub fn warning_sound() {}
+    /// Day of week (0 = Sunday), hour and minute; UTC off Windows.
+    pub fn local_time() -> (u8, u8, u8) {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        (
+            ((secs / 86_400 + 4) % 7) as u8,
+            ((secs / 3600) % 24) as u8,
+            ((secs / 60) % 60) as u8,
+        )
     }
     pub fn is_elevated() -> bool {
         false

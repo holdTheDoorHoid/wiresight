@@ -13,6 +13,7 @@ use wiresight_collect::{Handle, UsageRow, VtStatus};
 use wiresight_core::{APP_NAME, Severity, Snapshot};
 
 use crate::prefs::{Prefs, UsageWindow};
+use crate::views::settings::Section;
 use crate::theme::{self, ACCENT, BG, BORDER, FAINT, MUTED, SURFACE, TEXT, icon};
 use crate::widgets::{self, Sample};
 
@@ -102,16 +103,22 @@ struct Tour {
     saving: Arc<AtomicBool>,
 }
 
-const TOUR: [(&str, View); 9] = [
-    ("overview", View::Overview),
-    ("traffic", View::Traffic),
-    ("firewall", View::Firewall),
-    ("network", View::Network),
-    ("internet", View::Internet),
-    ("processes", View::Processes),
-    ("connections", View::Connections),
-    ("alerts", View::Alerts),
-    ("settings", View::Settings),
+/// Pages captured by the screenshot tour; settings pages name their section.
+const TOUR: [(&str, View, Option<Section>); 14] = [
+    ("overview", View::Overview, None),
+    ("alerts", View::Alerts, None),
+    ("traffic", View::Traffic, None),
+    ("connections", View::Connections, None),
+    ("processes", View::Processes, None),
+    ("firewall", View::Firewall, None),
+    ("network", View::Network, None),
+    ("internet", View::Internet, None),
+    ("settings", View::Settings, Some(Section::Display)),
+    ("settings-alerts", View::Settings, Some(Section::Alerts)),
+    ("settings-firewall", View::Settings, Some(Section::Firewall)),
+    ("settings-network", View::Settings, Some(Section::Network)),
+    ("settings-internet", View::Settings, Some(Section::Internet)),
+    ("settings-lookup", View::Settings, Some(Section::RemoteInfo)),
 ];
 
 /// Seconds to let signature checks finish and the chart fill before the
@@ -145,6 +152,7 @@ pub struct App {
     pub(crate) network_page: crate::views::network::Page,
     pub(crate) internet_page: crate::views::internet::Page,
     pub(crate) remote_page: crate::views::remote::Page,
+    pub(crate) alert_state: crate::views::alerts::AlertState,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -172,6 +180,7 @@ impl App {
             network_page: crate::views::network::Page::new(ctx, &prefs),
             internet_page: crate::views::internet::Page::new(ctx, &prefs),
             remote_page: crate::views::remote::Page::new(ctx, &prefs),
+            alert_state: crate::views::alerts::AlertState::new(),
             collector,
             snapshot,
             view: View::Overview,
@@ -203,6 +212,11 @@ impl App {
                 saving: Arc::default(),
             }),
         })
+    }
+
+    /// Running the screenshot tour on sample data.
+    pub(crate) fn touring(&self) -> bool {
+        self.tour.is_some()
     }
 
     /// Seconds since the app started; the time axis of the traffic chart.
@@ -282,13 +296,14 @@ impl App {
         self.saved_prefs = self.prefs.clone();
     }
 
-    fn pull_snapshot(&mut self) {
+    /// Take the collector's latest snapshot. True if it is new.
+    fn pull_snapshot(&mut self) -> bool {
         if self.paused {
-            return;
+            return false;
         }
         let latest = self.collector.snapshot();
         if Arc::ptr_eq(&latest, &self.snapshot) {
-            return;
+            return false;
         }
         self.snapshot = latest;
         let now = self.now();
@@ -310,6 +325,7 @@ impl App {
         {
             self.selected = None;
         }
+        true
     }
 
     fn run_tour(&mut self, ctx: &egui::Context) {
@@ -319,12 +335,15 @@ impl App {
         if now < tour.next_at || tour.saving.load(Ordering::Relaxed) {
             return;
         }
-        let Some((name, view)) = TOUR.get(tour.step).copied() else {
+        let Some((name, view, section)) = TOUR.get(tour.step).copied() else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
         if !tour.shown {
             self.view = view;
+            if let Some(section) = section {
+                self.settings_section = section;
+            }
             // Show the detail panel on the two views that have one.
             self.selected = matches!(view, View::Processes | View::Connections)
                 .then(|| {
@@ -454,12 +473,19 @@ impl App {
         });
         ui.add_space(18.0);
 
-        let alerts = self.snapshot.count_at_least(Severity::Alert);
-        let warnings = self.snapshot.count_at_least(Severity::Warning);
+        let signs = crate::views::alerts::groups(&self.snapshot, &self.prefs.alerts);
+        let unread = self.alert_state.engine.unacknowledged();
+        let alerts = signs.iter().filter(|g| g.worst >= Severity::Alert).count();
+        let warnings = signs
+            .iter()
+            .filter(|g| g.worst >= Severity::Warning)
+            .count();
         let attention = if alerts > 0 {
-            Some((alerts, theme::ALERT))
+            Some((alerts + unread, theme::ALERT))
+        } else if warnings + unread > 0 {
+            Some((warnings + unread, theme::WARNING))
         } else {
-            Some((warnings, theme::WARNING))
+            Some((0, theme::WARNING))
         };
         ui.spacing_mut().item_spacing.y = 4.0;
         for view in View::ALL {
@@ -606,8 +632,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         self.sync_prefs();
-        self.pull_snapshot();
+        let fresh = self.pull_snapshot();
         let ctx = ui.ctx().clone();
+        self.run_alerts(&ctx, fresh);
         self.firewall_tick(&ctx);
         self.network_tick(&ctx);
         self.internet_tick(&ctx);
