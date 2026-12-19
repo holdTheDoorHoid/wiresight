@@ -13,8 +13,8 @@ use wiresight_collect::{Handle, UsageRow, VtStatus};
 use wiresight_core::{APP_NAME, Severity, Snapshot};
 
 use crate::prefs::{Prefs, UsageWindow};
-use crate::views::settings::Section;
 use crate::theme::{self, ACCENT, BG, BORDER, FAINT, MUTED, SURFACE, TEXT, icon};
+use crate::views::settings::Section;
 use crate::widgets::{self, Sample};
 
 /// The most history the traffic chart can show, in seconds.

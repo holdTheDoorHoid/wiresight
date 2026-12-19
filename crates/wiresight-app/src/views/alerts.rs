@@ -292,6 +292,9 @@ impl App {
         if self.touring() {
             return;
         }
+        if new_snapshot && !self.prefs.alerts.watched_countries.is_empty() {
+            self.watch_countries();
+        }
         let now = Self::wall_clock();
         let config = &self.prefs.alerts;
         let state = &mut self.alert_state;
@@ -363,6 +366,51 @@ impl App {
             self.block_from_alert(&exe);
         }
         ctx.request_repaint();
+    }
+
+    /// Raise an alert for connections to countries on the watch list.
+    fn watch_countries(&mut self) {
+        let snapshot = self.snapshot.clone();
+        for host in &snapshot.remote_hosts {
+            if host.scope != wiresight_core::AddrScope::Public || host.connections == 0 {
+                continue;
+            }
+            let Some(country) = self.address_country(host.ip) else {
+                continue;
+            };
+            if !self.prefs.alerts.watches_country(&country) {
+                continue;
+            }
+            let programs = if host.programs.is_empty() {
+                "A program".to_owned()
+            } else {
+                host.programs.join(", ")
+            };
+            let place = host.host.as_deref().unwrap_or_default();
+            let pid = snapshot
+                .sockets
+                .iter()
+                .find(|s| s.remote.is_some_and(|r| r.ip() == host.ip))
+                .map(|s| s.pid);
+            let exe = pid
+                .and_then(|pid| snapshot.process(pid))
+                .and_then(|p| p.info.exe.clone());
+            self.raise_alert(External {
+                kind: alerting::ExternalKind::WatchedCountry,
+                subject: host.ip.to_string(),
+                message: format!(
+                    "{programs} connected to {}{} in {country}, a country on your watch list.",
+                    host.ip,
+                    if place.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" ({place})")
+                    }
+                ),
+                pid,
+                exe,
+            });
+        }
     }
 
     /// The "block the program" response: handed to the firewall.
@@ -790,6 +838,40 @@ impl App {
             config.quiet_hours = Some((start, end));
         } else {
             config.quiet_hours = None;
+        }
+
+        sub(ui, "Watched countries");
+        ui.label(widgets::small(
+            "Two-letter country codes, one per line (for example RU or CN). A connection to \
+             one of them raises \u{201c}A connection to a watched country\u{201d}. Needs the \
+             address lookup databases (Settings › Address lookup) or registration lookups.",
+        ));
+        pattern_list(ui, &mut config.watched_countries, "e.g. RU");
+        let has_rule = config.rules.iter().any(|r| {
+            r.enabled
+                && r.trigger
+                    == (Trigger::External {
+                        kind: alerting::ExternalKind::WatchedCountry,
+                    })
+        });
+        if !config.watched_countries.is_empty() && !has_rule {
+            ui.horizontal(|ui| {
+                ui.label(
+                    widgets::small("No rule responds to watched countries yet.")
+                        .color(theme::WARNING),
+                );
+                if ui.small_button("Add one").clicked() {
+                    let id = config.next_id();
+                    config.rules.push(AlertRule {
+                        id,
+                        name: "Connection to a watched country".to_owned(),
+                        trigger: Trigger::External {
+                            kind: alerting::ExternalKind::WatchedCountry,
+                        },
+                        ..AlertRule::default()
+                    });
+                }
+            });
         }
 
         sub(ui, "Trusted programs");

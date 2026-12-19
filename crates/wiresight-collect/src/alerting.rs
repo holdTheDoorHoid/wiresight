@@ -411,6 +411,9 @@ pub struct Config {
     pub quiet_hours: Option<(u8, u8)>,
     /// Master switch for Windows notifications.
     pub desktop_notifications: bool,
+    /// Country codes (ISO 3166, such as `RU`) that raise
+    /// [`ExternalKind::WatchedCountry`] when a program connects there.
+    pub watched_countries: Vec<String>,
 }
 
 impl Default for Config {
@@ -510,6 +513,7 @@ impl Default for Config {
             trusted_programs: Vec::new(),
             quiet_hours: None,
             desktop_notifications: true,
+            watched_countries: Vec::new(),
         }
     }
 }
@@ -528,6 +532,13 @@ impl Config {
             Some((start, end)) => hour >= start || hour < end,
             None => false,
         }
+    }
+
+    /// Whether `code` (an ISO country code) is on the watch list.
+    pub fn watches_country(&self, code: &str) -> bool {
+        self.watched_countries
+            .iter()
+            .any(|c| c.trim().eq_ignore_ascii_case(code.trim()))
     }
 
     /// Whether this program's warning signs are hidden.
