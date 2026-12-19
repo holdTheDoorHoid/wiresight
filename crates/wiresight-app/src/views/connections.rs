@@ -2,9 +2,11 @@
 //! with columns the user picks.
 
 use std::cmp::Ordering;
+use std::net::IpAddr;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
 use egui_extras::TableBuilder;
+use wiresight_collect::intel::Intel;
 use wiresight_core::{AddrScope, ProcessEntry, Protocol, Snapshot, Socket, SocketInfo, Traffic};
 
 use crate::app::App;
@@ -12,6 +14,7 @@ use crate::columns::{ConnCol, TableColumn};
 use crate::format;
 use crate::theme::{self, FAINT, MUTED};
 use crate::views::processes::{RowAction, process_menu};
+use crate::views::remote::{self, Brief};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets;
 
@@ -52,6 +55,8 @@ struct Row<'a> {
     info: Option<&'a SocketInfo>,
     process: Option<&'a ProcessEntry>,
     name: &'a str,
+    /// Country and network owner of the remote address.
+    brief: Brief,
 }
 
 impl Row<'_> {
@@ -81,6 +86,7 @@ impl Row<'_> {
 
 fn visible<'a>(
     snapshot: &'a Snapshot,
+    intel: &Intel,
     needle: &str,
     hide_loopback: bool,
     listening_only: bool,
@@ -98,6 +104,9 @@ fn visible<'a>(
                 info: snapshot.socket_info(index),
                 process,
                 name: process.map_or("(exited)", |p| p.info.name.as_str()),
+                brief: socket
+                    .remote
+                    .map_or_else(Brief::default, |r| remote::brief(intel, r.ip())),
             }
         })
         .filter(|row| {
@@ -110,6 +119,10 @@ fn visible<'a>(
                 || s.state_label().to_lowercase().contains(needle)
                 || row.host().to_lowercase().contains(needle)
                 || row.services().to_lowercase().contains(needle)
+                || row.brief.country.to_lowercase().contains(needle)
+                || row.brief.country_code.to_lowercase() == needle
+                || row.brief.org.to_lowercase().contains(needle)
+                || row.brief.asn.is_some_and(|n| format!("as{n}") == needle)
         })
         .collect()
 }
@@ -129,6 +142,11 @@ fn compare(a: &Row, b: &Row, col: ConnCol) -> Ordering {
         ConnCol::Host => (a.host().is_empty(), a.host().to_lowercase())
             .cmp(&(b.host().is_empty(), b.host().to_lowercase())),
         ConnCol::Reach => reach_rank(x).cmp(&reach_rank(y)),
+        // Unknown values go last when sorting A to Z.
+        ConnCol::Country => known_first(&a.brief.country, &b.brief.country),
+        ConnCol::Place => known_first(&a.brief.place, &b.brief.place),
+        ConnCol::Org => known_first(&a.brief.org, &b.brief.org),
+        ConnCol::Asn => a.brief.asn.cmp(&b.brief.asn),
         ConnCol::Down => a
             .traffic()
             .down_per_sec
@@ -148,6 +166,10 @@ fn compare(a: &Row, b: &Row, col: ConnCol) -> Ordering {
             .and_then(|p| p.info.exe.as_ref())
             .cmp(&b.process.and_then(|p| p.info.exe.as_ref())),
     }
+}
+
+fn known_first(a: &str, b: &str) -> Ordering {
+    (a.is_empty(), a.to_lowercase()).cmp(&(b.is_empty(), b.to_lowercase()))
 }
 
 fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
@@ -177,6 +199,16 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
             let (text, color) = reach(socket);
             RichText::new(text).color(color)
         }
+        ConnCol::Country if row.brief.country.is_empty() => dash(),
+        ConnCol::Country => RichText::new(row.brief.country.as_str()),
+        ConnCol::Place if row.brief.place.is_empty() => dash(),
+        ConnCol::Place => RichText::new(row.brief.place.as_str()).color(MUTED),
+        ConnCol::Org if row.brief.org.is_empty() => dash(),
+        ConnCol::Org => RichText::new(row.brief.org.as_str()),
+        ConnCol::Asn => row
+            .brief
+            .asn
+            .map_or_else(dash, |n| RichText::new(format!("AS{n}")).color(MUTED)),
         ConnCol::Down => traffic.map_or_else(dash, |t| {
             widgets::rate_text(t.down_per_sec).color(theme::DOWN)
         }),
@@ -228,8 +260,10 @@ impl App {
         let needle = self.search.trim().to_lowercase();
         let now = App::wall_clock();
         let measuring = snapshot.traffic_source.is_measuring();
+        let intel = self.remote_page.intel.clone();
         let mut rows = visible(
             &snapshot,
+            &intel,
             &needle,
             self.prefs.hide_loopback,
             self.prefs.listening_only,
@@ -302,6 +336,7 @@ impl App {
         let mut sort = self.prefs.connection_sort;
         let mut clicked = None;
         let mut action = None;
+        let mut about = None;
         let selected = self.selected;
         let has_icons = self.has_icons;
         let vt_ready = self.key_form.stored;
@@ -338,6 +373,19 @@ impl App {
                                             )
                                             .on_hover_text(tip);
                                         }
+                                        ConnCol::RemoteAddress
+                                        | ConnCol::Country
+                                        | ConnCol::Place
+                                        | ConnCol::Org
+                                        | ConnCol::Asn
+                                            if socket.remote.is_some() =>
+                                        {
+                                            if let Some(ip) =
+                                                address_cell(ui, col, text, socket, &intel)
+                                            {
+                                                about = Some(ip);
+                                            }
+                                        }
                                         _ => table::cell(ui, col, text),
                                     }
                                 });
@@ -348,6 +396,10 @@ impl App {
                             }
                             response.context_menu(|ui| {
                                 if let Some(remote) = socket.remote {
+                                    if ui.button("About this address").clicked() {
+                                        about = Some(remote.ip());
+                                        ui.close();
+                                    }
                                     if ui.button("Copy remote address").clicked() {
                                         ui.ctx().copy_text(remote.to_string());
                                         action = Some(RowAction::Copied("Remote address copied"));
@@ -400,6 +452,9 @@ impl App {
             Some(RowAction::Firewall(request)) => self.firewall_request(request),
             None => {}
         }
+        if let Some(ip) = about {
+            self.show_address(ip);
+        }
         if let Some(pid) = clicked {
             self.selected = if self.selected == Some(pid) {
                 None
@@ -408,4 +463,32 @@ impl App {
             };
         }
     }
+}
+
+/// A cell about the remote address: clickable to open its details, with a
+/// summary on hover. Returns the address if it was clicked.
+fn address_cell(
+    ui: &mut Ui,
+    col: ConnCol,
+    text: RichText,
+    socket: &Socket,
+    intel: &Intel,
+) -> Option<IpAddr> {
+    let ip = socket.remote?.ip();
+    let label = egui::Label::new(text)
+        .selectable(false)
+        .truncate()
+        .sense(Sense::click());
+    let response = if col.numeric() {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(label))
+            .inner
+    } else {
+        ui.add(label)
+    };
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_ui(|ui| {
+            ui.label(remote::hover_text(intel, ip));
+        });
+    response.clicked().then_some(ip)
 }

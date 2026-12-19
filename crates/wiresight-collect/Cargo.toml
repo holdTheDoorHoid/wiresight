@@ -17,6 +17,8 @@ sysinfo = { version = "0.40", default-features = false, features = ["network"] }
 netstat2 = "0.11"
 sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
+# Unpacks the DB-IP databases (.mmdb.gz). Pure Rust (miniz_oxide); MIT or Apache-2.0.
+flate2 = "1"
 
 [lints]
 workspace = true

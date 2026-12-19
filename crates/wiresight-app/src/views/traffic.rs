@@ -13,6 +13,7 @@ use crate::columns::{TableColumn, UsageCol};
 use crate::format;
 use crate::prefs::UsageWindow;
 use crate::theme::{self, FAINT, MUTED};
+use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
 
@@ -478,6 +479,8 @@ impl App {
 
     fn remote_hosts(&mut self, ui: &mut Ui, snapshot: &Snapshot, needle: &str) {
         let mut open = None;
+        let mut about = None;
+        let intel = self.remote_page.intel.clone();
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(widgets::strong("Who this PC talks to").size(16.0));
@@ -488,9 +491,12 @@ impl App {
             let hosts: Vec<_> = snapshot
                 .remote_hosts
                 .iter()
-                .filter(|h| {
+                .map(|h| (h, remote::brief(&intel, h.ip)))
+                .filter(|(h, brief)| {
                     needle.is_empty()
                         || h.ip.to_string().contains(needle)
+                        || brief.country.to_lowercase().contains(needle)
+                        || brief.org.to_lowercase().contains(needle)
                         || h.host
                             .as_deref()
                             .is_some_and(|n| n.to_lowercase().contains(needle))
@@ -507,20 +513,32 @@ impl App {
                 .vscroll(false)
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .column(
-                    Column::initial(220.0)
+                    Column::initial(170.0)
                         .at_least(80.0)
                         .resizable(true)
                         .clip(true),
                 )
                 .column(
-                    Column::initial(150.0)
+                    Column::initial(130.0)
                         .at_least(80.0)
                         .resizable(true)
                         .clip(true),
                 )
                 .column(Column::exact(96.0))
                 .column(
-                    Column::initial(200.0)
+                    Column::initial(100.0)
+                        .at_least(60.0)
+                        .resizable(true)
+                        .clip(true),
+                )
+                .column(
+                    Column::initial(150.0)
+                        .at_least(60.0)
+                        .resizable(true)
+                        .clip(true),
+                )
+                .column(
+                    Column::initial(140.0)
                         .at_least(80.0)
                         .resizable(true)
                         .clip(true),
@@ -534,6 +552,8 @@ impl App {
                         "Host name",
                         "Address",
                         "Reach",
+                        "Country",
+                        "ISP / organisation",
                         "Programs",
                         "Conns",
                         "Down",
@@ -552,7 +572,7 @@ impl App {
                 })
                 .body(|body| {
                     body.rows(ROW_HEIGHT, hosts.len(), |mut row| {
-                        let h = hosts[row.index()];
+                        let (h, brief) = &hosts[row.index()];
                         row.col(|ui| {
                             ui.add(
                                 egui::Label::new(match &h.host {
@@ -562,11 +582,21 @@ impl App {
                                 .truncate(),
                             );
                         });
+                        let address_tip = |ui: &mut Ui| {
+                            ui.label(remote::hover_text(&intel, h.ip));
+                        };
                         row.col(|ui| {
-                            ui.add(
-                                egui::Label::new(RichText::new(h.ip.to_string()).monospace())
-                                    .truncate(),
-                            );
+                            let response = ui
+                                .add(
+                                    egui::Label::new(RichText::new(h.ip.to_string()).monospace())
+                                        .truncate()
+                                        .sense(Sense::click()),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_ui(address_tip);
+                            if response.clicked() {
+                                about = Some(h.ip);
+                            }
                         });
                         row.col(|ui| {
                             let (text, color) = match h.scope {
@@ -576,6 +606,22 @@ impl App {
                             };
                             ui.label(RichText::new(text).color(color));
                         });
+                        for text in [&brief.country, &brief.org] {
+                            row.col(|ui| {
+                                let label = if text.is_empty() {
+                                    RichText::new("–").color(FAINT)
+                                } else {
+                                    RichText::new(text.as_str())
+                                };
+                                let response = ui
+                                    .add(egui::Label::new(label).truncate().sense(Sense::click()))
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_ui(address_tip);
+                                if response.clicked() {
+                                    about = Some(h.ip);
+                                }
+                            });
+                        }
                         row.col(|ui| {
                             let text = h.programs.join(", ");
                             let response = ui.add(
@@ -618,9 +664,18 @@ impl App {
                         }
                     });
                 });
+            if hosts
+                .iter()
+                .any(|(_, b)| !b.country.is_empty() || b.asn.is_some())
+            {
+                remote::attribution(ui);
+            }
         });
         if let Some(pid) = open {
             self.show_process(pid);
+        }
+        if let Some(ip) = about {
+            self.show_address(ip);
         }
     }
 }
