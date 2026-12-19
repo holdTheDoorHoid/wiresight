@@ -54,6 +54,24 @@ commit, what you did, and what happened.
   provider. Lockdown keeps built-in exceptions so Windows networking keeps
   working. "Remove all Wiresight rules" and `wiresight --firewall-off`
   undo everything; changes made by other programs are detected and undone.
+  The rules file is checked every minute and written back if another
+  program changed it (this can be turned off). The Windows hosts file is
+  read once a minute and changes are reported; Wiresight never writes it.
+- **Threat lists are opt-in and treated as hostile.** Each list is fetched
+  only after the user turns it on, only from its publisher's fixed HTTPS
+  address (Spamhaus, abuse.ch, CINS, blocklist.de, GitHub for
+  StevenBlack/hosts), with redirects disabled, a size cap per list, a
+  five-minute time limit and no more often than the publisher allows; an
+  access refusal pauses updates instead of retrying. Lines are length
+  capped, entry counts are capped, HTML and other non-list replies are
+  refused, a reply is rejected if most lines are not addresses, networks
+  wider than /8 (IPv4) or /16 (IPv6) are refused, and private, loopback,
+  link-local, multicast and reserved space is removed from every list so a
+  hostile list cannot cut off the local network. Lists are saved
+  atomically and replace the old copy only once they parse. Blocking turns
+  at most 40,000 merged ranges into filters in Wiresight's sublayer, and
+  user exceptions are subtracted first. Host-name lists only mark and
+  alert.
 - **Host names send nothing by default.** They are read from the Windows DNS
   cache through WMI on the local machine. Reverse DNS lookups are a separate
   opt-in setting and are spaced out.
@@ -75,5 +93,10 @@ commit, what you did, and what happened.
 - A valid signature says who signed a file, not that the file is safe.
 - Firewall rules that last "for good" stay in force after the app closes,
   by design. Any program running as administrator can remove them.
+- Tamper checks run only while Wiresight runs, and a program running as
+  administrator can defeat them. Learning mode allows whatever goes online
+  while it runs, including malware already on the PC.
+- Threat lists are only as good as their publishers. A wrong or compromised
+  list can block or flag harmless addresses (never private ones).
 - Release binaries are not code-signed yet, so Windows SmartScreen will warn
   about them, and the app flags itself as unsigned.

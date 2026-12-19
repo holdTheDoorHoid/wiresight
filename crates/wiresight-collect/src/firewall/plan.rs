@@ -8,15 +8,36 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wiresight_win::wfp::{AppId, Condition, FilterAction, FilterSpec, Layer, Persistence};
 
+use super::profiles::malware_port_rules;
+use super::ranges::RangeSet;
 use super::rule::{
     Action, Attempt, Direction, Lifetime, PortRange, Protocol, Remote, Rule, SYSTEM_PROGRAM,
-    precedence,
+    local_networks, precedence,
 };
 
 /// Traffic that never leaves this PC is always let through by Wiresight.
 const WEIGHT_LOOPBACK: u64 = 1_000_000;
 /// "Block all" sits under the loopback exception and above every rule.
 const WEIGHT_BLOCK_ALL: u64 = 900_000;
+/// Addresses on threat lists set to block: above every rule, so no Allow
+/// rule lets them through (the lists' exceptions do that instead).
+const WEIGHT_THREATS: u64 = 800_000;
+/// Address ranges per threat-list filter (conditions on the same field
+/// match if any one does).
+pub const THREAT_CHUNK: usize = 256;
+/// Marker in the second-highest byte of the key of every threat-list
+/// filter, so those filters can be recognised (and kept) while the lists
+/// are still being read at start-up.
+const THREAT_MARK: u8 = 0x7E;
+
+/// Whether a filter key belongs to a threat-list filter.
+pub fn is_threat_key(key: u128) -> bool {
+    ((key >> 112) & 0xFF) as u8 == THREAT_MARK
+}
+
+fn set_second_byte(key: u128, value: u8) -> u128 {
+    (key & !(0xFF << 112)) | (u128::from(value) << 112)
+}
 /// Rules (including the built-in lockdown exceptions) sit in this band.
 const WEIGHT_RULES: u64 = 10_000;
 /// Lockdown's catch-all block is the last thing looked at.
@@ -153,6 +174,10 @@ pub enum Cause {
     Lockdown,
     BlockAll,
     Loopback,
+    /// The address is on a threat list set to block.
+    ThreatList,
+    /// The port is on the malware port list.
+    MalwarePorts,
 }
 
 /// A filter to install and why.
@@ -175,6 +200,12 @@ pub struct Inputs<'a> {
     pub windows_dir: &'a Path,
     pub now: u64,
     pub boot: Option<u64>,
+    /// Addresses to block from threat lists. `None` while the lists are
+    /// still being read: threat filters already in Windows are then left
+    /// as they are.
+    pub threats: Option<&'a RangeSet>,
+    /// Block the malware port list.
+    pub malware_ports: bool,
 }
 
 fn rule_weight(rule: &Rule) -> u64 {
@@ -207,38 +238,46 @@ fn key_for(spec: &FilterSpec) -> u128 {
     let digest = Sha256::digest(canonical.as_bytes());
     let mut bytes = [0u8; 16];
     bytes.copy_from_slice(&digest[..16]);
-    spec.persistence.stamp(u128::from_be_bytes(bytes))
+    let mut key = u128::from_be_bytes(bytes);
+    // Only threat-list filters carry the threat marker.
+    if is_threat_key(key) {
+        key = set_second_byte(key, THREAT_MARK ^ 1);
+    }
+    spec.persistence.stamp(key)
 }
 
-fn remote_conditions(remote: &Remote) -> Condition {
+fn network_condition(addr: IpAddr, prefix: u8) -> Condition {
+    match addr {
+        IpAddr::V4(a) => Condition::RemoteV4 { addr: a, prefix },
+        IpAddr::V6(a) => Condition::RemoteV6 { addr: a, prefix },
+    }
+}
+
+/// Conditions for a remote end, for the IPv4 (`v6` false) or IPv6 layers.
+/// Several conditions on the remote address match if any one does.
+fn remote_conditions(remote: &Remote, v6: bool) -> Vec<Condition> {
     match *remote {
-        Remote::Address(IpAddr::V4(a)) => Condition::RemoteV4 {
-            addr: a,
-            prefix: 32,
-        },
-        Remote::Address(IpAddr::V6(a)) => Condition::RemoteV6 {
-            addr: a,
-            prefix: 128,
-        },
-        Remote::Network {
-            addr: IpAddr::V4(a),
-            prefix,
-        } => Condition::RemoteV4 { addr: a, prefix },
-        Remote::Network {
-            addr: IpAddr::V6(a),
-            prefix,
-        } => Condition::RemoteV6 { addr: a, prefix },
+        Remote::Address(a) => {
+            let prefix = if a.is_ipv4() { 32 } else { 128 };
+            vec![network_condition(a, prefix)]
+        }
+        Remote::Network { addr, prefix } => vec![network_condition(addr, prefix)],
         Remote::Range {
             first: IpAddr::V4(a),
             last: IpAddr::V4(b),
-        } => Condition::RemoteV4Range(a, b),
+        } => vec![Condition::RemoteV4Range(a, b)],
         Remote::Range { first, last } => {
             let six = |ip: IpAddr| match ip {
                 IpAddr::V6(v6) => v6,
                 IpAddr::V4(v4) => v4.to_ipv6_mapped(),
             };
-            Condition::RemoteV6Range(six(first), six(last))
+            vec![Condition::RemoteV6Range(six(first), six(last))]
         }
+        Remote::LocalNetwork => local_networks()
+            .into_iter()
+            .filter(|(addr, _)| addr.is_ipv6() == v6)
+            .map(|(addr, prefix)| network_condition(addr, prefix))
+            .collect(),
     }
 }
 
@@ -252,8 +291,7 @@ fn rule_filters(
 ) -> Vec<Planned> {
     let mut layers = Vec::new();
     let families: &[bool] = match &rule.remote {
-        Some(r) if r.is_v6() => &[true],
-        Some(_) => &[false],
+        Some(r) => r.families(),
         None => &[false, true],
     };
     for &v6 in families {
@@ -276,9 +314,6 @@ fn rule_filters(
             AppId::Path(program.clone())
         }));
     }
-    if let Some(remote) = &rule.remote {
-        conditions.push(remote_conditions(remote));
-    }
     conditions.extend(
         rule.remote_ports
             .iter()
@@ -299,6 +334,17 @@ fn rule_filters(
     layers
         .into_iter()
         .map(|layer| {
+            let mut conditions = conditions.clone();
+            if let Some(remote) = &rule.remote {
+                // The address comes right after the program, as before.
+                let at = usize::from(rule.program.is_some());
+                for (i, c) in remote_conditions(remote, layer.v6())
+                    .into_iter()
+                    .enumerate()
+                {
+                    conditions.insert(at + i, c);
+                }
+            }
             let mut spec = FilterSpec {
                 key: 0,
                 name: format!("Wiresight: {}", rule.summary()),
@@ -307,12 +353,73 @@ fn rule_filters(
                 action,
                 weight,
                 persistence,
-                conditions: conditions.clone(),
+                conditions,
             };
             spec.key = key_for(&spec);
             Planned { spec, cause }
         })
         .collect()
+}
+
+/// Block filters for threat-list addresses: outgoing and incoming, in
+/// chunks of [`THREAT_CHUNK`] ranges per filter.
+fn threat_filters(set: &RangeSet) -> Vec<Planned> {
+    let v4: Vec<Condition> = set
+        .v4_ranges()
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                Condition::RemoteV4 {
+                    addr: a.into(),
+                    prefix: 32,
+                }
+            } else {
+                Condition::RemoteV4Range(a.into(), b.into())
+            }
+        })
+        .collect();
+    let v6: Vec<Condition> = set
+        .v6_ranges()
+        .iter()
+        .map(|&(a, b)| {
+            if a == b {
+                Condition::RemoteV6 {
+                    addr: a.into(),
+                    prefix: 128,
+                }
+            } else {
+                Condition::RemoteV6Range(a.into(), b.into())
+            }
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (conditions, layers) in [
+        (v4, [Layer::ConnectV4, Layer::AcceptV4]),
+        (v6, [Layer::ConnectV6, Layer::AcceptV6]),
+    ] {
+        let parts = conditions.len().div_ceil(THREAT_CHUNK);
+        for (i, chunk) in conditions.chunks(THREAT_CHUNK).enumerate() {
+            for layer in layers {
+                let name = format!("Threat lists, part {} of {parts}", i + 1);
+                let mut spec = FilterSpec {
+                    key: 0,
+                    name: format!("Wiresight: {name}"),
+                    description: name,
+                    layer,
+                    action: FilterAction::Block,
+                    weight: WEIGHT_THREATS,
+                    persistence: Persistence::Persistent,
+                    conditions: chunk.to_vec(),
+                };
+                spec.key = set_second_byte(key_for(&spec), THREAT_MARK);
+                out.push(Planned {
+                    spec,
+                    cause: Cause::ThreatList,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// The built-in lockdown exceptions as rules.
@@ -424,6 +531,22 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
         ));
     }
 
+    if inputs.malware_ports {
+        for rule in malware_port_rules() {
+            out.extend(rule_filters(
+                &rule,
+                rule_weight(&rule),
+                Persistence::Persistent,
+                Cause::MalwarePorts,
+                "Malware ports",
+            ));
+        }
+    }
+
+    if let Some(threats) = inputs.threats {
+        out.extend(threat_filters(threats));
+    }
+
     if inputs.mode == Mode::Lockdown {
         for (builtin, rule) in builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir) {
             out.extend(rule_filters(
@@ -499,6 +622,19 @@ pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Op
         .filter(|r| r.matches(attempt))
         .map(|r| (rule_weight(r), r.action, Cause::Rule(r.id)))
         .collect();
+    if inputs.malware_ports {
+        candidates.extend(
+            malware_port_rules()
+                .iter()
+                .filter(|r| r.matches(attempt))
+                .map(|r| (rule_weight(r), Action::Block, Cause::MalwarePorts)),
+        );
+    }
+    if let (Some(threats), Some(ip)) = (inputs.threats, attempt.remote)
+        && threats.contains(ip)
+    {
+        candidates.push((WEIGHT_THREATS, Action::Block, Cause::ThreatList));
+    }
     if inputs.mode == Mode::Lockdown {
         candidates.extend(
             builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir)
@@ -551,7 +687,176 @@ mod tests {
             windows_dir: dir,
             now: 1000,
             boot: Some(10),
+            threats: None,
+            malware_ports: false,
         }
+    }
+
+    #[test]
+    fn local_network_rules_cover_both_families() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let rules = [Rule {
+            id: 1,
+            program: Some(chrome()),
+            remote: Some(Remote::LocalNetwork),
+            direction: Direction::Both,
+            ..Rule::default()
+        }];
+        let planned = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        let mine: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Rule(1))
+            .collect();
+        assert_eq!(mine.len(), 4);
+        for p in &mine {
+            assert!(matches!(p.spec.conditions[0], Condition::App(_)));
+            let remotes = p
+                .spec
+                .conditions
+                .iter()
+                .filter(|c| matches!(c, Condition::RemoteV4 { .. } | Condition::RemoteV6 { .. }))
+                .count();
+            if p.spec.layer.v6() {
+                assert_eq!(remotes, 4);
+                assert!(
+                    p.spec
+                        .conditions
+                        .iter()
+                        .all(|c| !matches!(c, Condition::RemoteV4 { .. }))
+                );
+            } else {
+                assert_eq!(remotes, 6);
+            }
+        }
+        // "Allow LAN, block internet": the narrower allow wins on the LAN.
+        let lan_only = [
+            Rule {
+                id: 1,
+                action: Action::Allow,
+                program: Some(chrome()),
+                remote: Some(Remote::LocalNetwork),
+                ..Rule::default()
+            },
+            Rule {
+                id: 2,
+                program: Some(chrome()),
+                ..Rule::default()
+            },
+        ];
+        let normal = inputs(&lan_only, Mode::Normal, &builtins, &dir);
+        let chrome = chrome();
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "192.168.1.5", 443, 6), false),
+            (Action::Allow, Some(Cause::Rule(1)))
+        );
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "8.8.8.8", 443, 6), false),
+            (Action::Block, Some(Cause::Rule(2)))
+        );
+    }
+
+    #[test]
+    fn threat_lists_block_above_rules() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let mut set = RangeSet::new();
+        for i in 0..300u32 {
+            set.push_addr(IpAddr::V4((0x0606_0000 + i * 2).into()));
+        }
+        set.push_cidr("2a06:e480::".parse().unwrap_or(IpAddr::V4(0.into())), 29);
+        set.normalize();
+        let chrome = chrome();
+        let rules = [Rule {
+            id: 1,
+            action: Action::Allow,
+            program: Some(chrome.clone()),
+            remote: Remote::parse("6.6.0.0/16").ok(),
+            ..Rule::default()
+        }];
+        let mut with = inputs(&rules, Mode::Normal, &builtins, &dir);
+        with.threats = Some(&set);
+        let planned = plan(&with);
+        let threat: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::ThreatList)
+            .collect();
+        // 300 IPv4 ranges: two chunks, each on connect and accept; one IPv6.
+        assert_eq!(threat.len(), 2 * 2 + 2);
+        assert!(threat.iter().all(|p| is_threat_key(p.spec.key)));
+        assert!(
+            threat
+                .iter()
+                .all(|p| p.spec.conditions.len() <= THREAT_CHUNK)
+        );
+        assert!(
+            planned
+                .iter()
+                .filter(|p| p.cause != Cause::ThreatList)
+                .all(|p| !is_threat_key(p.spec.key))
+        );
+        assert!(
+            threat
+                .iter()
+                .all(|p| Persistence::of_key(p.spec.key) == Some(Persistence::Persistent))
+        );
+        // A listed address is blocked even though a rule allows it.
+        assert_eq!(
+            decide(&with, &attempt(&chrome, "6.6.0.2", 443, 6), false),
+            (Action::Block, Some(Cause::ThreatList))
+        );
+        assert_eq!(
+            decide(&with, &attempt(&chrome, "6.6.0.3", 443, 6), false),
+            (Action::Allow, Some(Cause::Rule(1)))
+        );
+        // Block all still comes first; an empty set adds nothing.
+        with.block_all = true;
+        assert_eq!(
+            decide(&with, &attempt(&chrome, "6.6.0.2", 443, 6), false).1,
+            Some(Cause::BlockAll)
+        );
+        let empty = RangeSet::new();
+        let mut none = inputs(&[], Mode::Normal, &builtins, &dir);
+        none.threats = Some(&empty);
+        assert!(plan(&none).is_empty());
+        assert!(!is_threat_key(Persistence::Persistent.stamp(0)));
+    }
+
+    #[test]
+    fn malware_ports_are_blocked_unless_a_narrower_rule_allows() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let app = PathBuf::from(r"C:\Apps\game.exe");
+        let rules = [Rule {
+            id: 1,
+            action: Action::Allow,
+            program: Some(app.clone()),
+            remote_ports: vec![PortRange::one(27374)],
+            ..Rule::default()
+        }];
+        let mut with = inputs(&rules, Mode::Normal, &builtins, &dir);
+        with.malware_ports = true;
+        let other = PathBuf::from(r"C:\Apps\other.exe");
+        assert_eq!(
+            decide(&with, &attempt(&other, "8.8.8.8", 31337, 6), false),
+            (Action::Block, Some(Cause::MalwarePorts))
+        );
+        assert_eq!(
+            decide(&with, &attempt(&other, "8.8.8.8", 443, 6), false),
+            (Action::Allow, None)
+        );
+        assert_eq!(
+            decide(&with, &attempt(&app, "8.8.8.8", 27374, 6), false),
+            (Action::Allow, Some(Cause::Rule(1)))
+        );
+        let planned = plan(&with);
+        assert!(planned.iter().any(|p| p.cause == Cause::MalwarePorts));
+        assert!(
+            planned
+                .iter()
+                .filter(|p| p.cause == Cause::MalwarePorts)
+                .all(|p| p.spec.conditions.len() <= 32)
+        );
     }
 
     fn attempt<'a>(program: &'a Path, remote: &str, port: u16, protocol: u8) -> Attempt<'a> {

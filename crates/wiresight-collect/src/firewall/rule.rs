@@ -110,7 +110,38 @@ pub enum Remote {
         first: IpAddr,
         last: IpAddr,
     },
+    /// Anything on the local network: the private address ranges, link-local
+    /// addresses and local multicast and broadcast ([`LOCAL_NETWORKS`]).
+    LocalNetwork,
 }
+
+/// What "the local network" covers, IPv4 and IPv6. Private ranges are the
+/// usual home and office networks; link-local and multicast carry device
+/// discovery (printers, casting, network shares).
+pub const LOCAL_NETWORKS: [(&str, u8); 10] = [
+    ("10.0.0.0", 8),
+    ("172.16.0.0", 12),
+    ("192.168.0.0", 16),
+    ("169.254.0.0", 16),
+    ("224.0.0.0", 4),
+    ("255.255.255.255", 32),
+    ("fe80::", 10),
+    ("fc00::", 7),
+    ("ff00::", 8),
+    // Site-local, deprecated but still seen on some routers.
+    ("fec0::", 10),
+];
+
+/// [`LOCAL_NETWORKS`] as parsed networks.
+pub fn local_networks() -> Vec<(IpAddr, u8)> {
+    LOCAL_NETWORKS
+        .iter()
+        .filter_map(|(addr, prefix)| addr.parse::<IpAddr>().ok().map(|a| (a, *prefix)))
+        .collect()
+}
+
+/// Words accepted for [`Remote::LocalNetwork`] when typing an address.
+const LOCAL_WORDS: [&str; 4] = ["local network", "lan", "local", "localnetwork"];
 
 fn mask_v4(addr: u32, prefix: u8) -> u32 {
     if prefix == 0 {
@@ -142,6 +173,9 @@ impl Remote {
         let text = text.trim();
         if text.is_empty() {
             return Err("Enter an address".into());
+        }
+        if LOCAL_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
+            return Ok(Remote::LocalNetwork);
         }
         let ip = |s: &str| -> Result<IpAddr, String> {
             s.trim()
@@ -184,12 +218,26 @@ impl Remote {
         Ok(Remote::Address(ip(text)?))
     }
 
-    pub fn is_v6(&self) -> bool {
+    /// The address families the remote covers: `[false]` for IPv4 only,
+    /// `[true]` for IPv6 only, both for the local network.
+    pub fn families(&self) -> &'static [bool] {
         match self {
             Remote::Address(a)
             | Remote::Network { addr: a, .. }
-            | Remote::Range { first: a, .. } => a.is_ipv6(),
+            | Remote::Range { first: a, .. } => {
+                if a.is_ipv6() {
+                    &[true]
+                } else {
+                    &[false]
+                }
+            }
+            Remote::LocalNetwork => &[false, true],
         }
+    }
+
+    /// True if the remote is IPv6 only.
+    pub fn is_v6(&self) -> bool {
+        self.families() == [true]
     }
 
     pub fn contains(&self, ip: IpAddr) -> bool {
@@ -199,6 +247,9 @@ impl Remote {
             v4 => v4,
         };
         match *self {
+            Remote::LocalNetwork => local_networks()
+                .into_iter()
+                .any(|(addr, prefix)| Remote::Network { addr, prefix }.contains(ip)),
             Remote::Address(a) => a == ip,
             Remote::Network { addr, prefix } => match (addr, ip) {
                 (IpAddr::V4(n), IpAddr::V4(x)) => mask_v4(u32::from(x), prefix) == u32::from(n),
@@ -218,16 +269,18 @@ impl Remote {
             Remote::Address(a) => a.to_string(),
             Remote::Network { addr, prefix } => format!("{addr}/{prefix}"),
             Remote::Range { first, last } => format!("{first}-{last}"),
+            Remote::LocalNetwork => "local network".to_owned(),
         }
     }
 
     /// For sentences: "1.2.3.4", "the network 10.0.0.0/8", "addresses 1.2.3.4
-    /// to 1.2.3.9".
+    /// to 1.2.3.9", "the local network".
     pub fn phrase(&self) -> String {
         match self {
             Remote::Address(a) => a.to_string(),
             Remote::Network { addr, prefix } => format!("the network {addr}/{prefix}"),
             Remote::Range { first, last } => format!("addresses {first} to {last}"),
+            Remote::LocalNetwork => "the local network".to_owned(),
         }
     }
 }
@@ -360,6 +413,28 @@ impl Scope {
     }
 }
 
+/// Where a rule came from, so learned and preset rules can be reviewed.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Origin {
+    /// Made by the user (form, menus, alerts).
+    #[default]
+    User,
+    /// Added by learning mode.
+    Learned,
+    /// Added from an application profile; holds the profile's ID.
+    Profile(String),
+}
+
+impl Origin {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Origin::User => "Made by you",
+            Origin::Learned => "Learned",
+            Origin::Profile(_) => "From a profile",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Rule {
@@ -379,6 +454,7 @@ pub struct Rule {
     pub note: String,
     /// Unix time the rule was made.
     pub created: u64,
+    pub origin: Origin,
 }
 
 impl Default for Rule {
@@ -396,6 +472,7 @@ impl Default for Rule {
             lifetime: Lifetime::Always,
             note: String::new(),
             created: 0,
+            origin: Origin::User,
         }
     }
 }
@@ -644,9 +721,11 @@ pub fn precedence(a: &Rule, b: &Rule) -> Ordering {
 }
 
 /// Plain-language statement of [`precedence`], for the interface.
-pub const PRECEDENCE_TEXT: [&str; 5] = [
+pub const PRECEDENCE_TEXT: [&str; 6] = [
     "\"Block all\" overrides everything except traffic that stays on this PC, \
      which Wiresight never blocks.",
+    "Addresses on a threat list you set to block come next: no rule can allow \
+     them. To let one through, add it to the threat lists' exceptions.",
     "Otherwise the rule that names the most things wins. A program, an address, \
      remote ports, local ports and a protocol count one each, so \"Allow chrome.exe \
      on port 443\" beats \"Block port 443\".",
@@ -721,6 +800,54 @@ mod tests {
         assert!(range.contains(ip("1.2.3.9")));
         assert!(!range.contains(ip("1.2.3.10")));
         assert_eq!(range.text(), "1.2.3.4-1.2.3.9");
+    }
+
+    #[test]
+    fn local_network_scope() {
+        assert_eq!(Remote::parse(" LAN "), Ok(Remote::LocalNetwork));
+        assert_eq!(Remote::parse("Local network"), Ok(Remote::LocalNetwork));
+        let lan = Remote::LocalNetwork;
+        for inside in [
+            "10.1.2.3",
+            "172.20.0.1",
+            "192.168.1.10",
+            "169.254.3.4",
+            "224.0.0.251",
+            "239.255.255.250",
+            "255.255.255.255",
+            "fe80::1",
+            "fd12::1",
+            "ff02::fb",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(lan.contains(ip(inside)), "{inside}");
+        }
+        for outside in [
+            "8.8.8.8",
+            "172.32.0.1",
+            "100.64.0.1",
+            "2606:4700::1111",
+            "127.0.0.1",
+        ] {
+            assert!(!lan.contains(ip(outside)), "{outside}");
+        }
+        assert_eq!(lan.families(), &[false, true]);
+        assert!(!lan.is_v6());
+        assert_eq!(Remote::parse(&lan.text()), Ok(lan));
+        let rule = Rule {
+            action: Action::Allow,
+            program: Some(chrome()),
+            remote: Some(lan),
+            ..Rule::default()
+        };
+        assert_eq!(
+            rule.summary(),
+            "Allow chrome.exe to reach the local network"
+        );
+        assert_eq!(rule.scope(), Scope::ProgramAndRemote);
+        let json = serde_json::to_string(&rule).unwrap_or_default();
+        let back: Rule = serde_json::from_str(&json).unwrap_or_default();
+        assert_eq!(back, rule);
     }
 
     #[test]

@@ -72,10 +72,12 @@ pub enum ExternalKind {
     PoorQuality,
     /// A connection to a country on the watch list.
     WatchedCountry,
+    /// A connection to an address (or host name) on a threat list.
+    ThreatListMatch,
 }
 
 impl ExternalKind {
-    pub const ALL: [ExternalKind; 9] = [
+    pub const ALL: [ExternalKind; 10] = [
         ExternalKind::FirewallBlocked,
         ExternalKind::FirewallNewProgram,
         ExternalKind::NewDevice,
@@ -85,6 +87,7 @@ impl ExternalKind {
         ExternalKind::SlowConnection,
         ExternalKind::PoorQuality,
         ExternalKind::WatchedCountry,
+        ExternalKind::ThreatListMatch,
     ];
 
     pub fn label(self) -> &'static str {
@@ -98,6 +101,7 @@ impl ExternalKind {
             ExternalKind::SlowConnection => "Speed falls well below the plan",
             ExternalKind::PoorQuality => "Packet loss or latency too high",
             ExternalKind::WatchedCountry => "A connection to a watched country",
+            ExternalKind::ThreatListMatch => "A connection to an address on a threat list",
         }
     }
 }
@@ -627,6 +631,15 @@ impl Default for Config {
                     Severity::Notice,
                     Trigger::External {
                         kind: ExternalKind::FirewallNewProgram,
+                    },
+                    loud.clone(),
+                ),
+                rule(
+                    12,
+                    "Threat list match",
+                    Severity::Alert,
+                    Trigger::External {
+                        kind: ExternalKind::ThreatListMatch,
                     },
                     loud,
                 ),

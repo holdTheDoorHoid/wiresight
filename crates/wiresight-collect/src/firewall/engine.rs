@@ -15,10 +15,12 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wiresight_win::wfp::{DeviceMap, DropEvent, Engine, FilterSpec, InstalledFilter, Layer};
 
 use super::log::{BlockLog, Blocked};
-use super::plan::{self, Builtin, Cause, Inputs, Mode, Planned};
+use super::plan::{self, Builtin, Cause, Inputs, Mode, Planned, is_threat_key};
+use super::ranges::RangeSet;
 use super::reconcile::diff;
 use super::rule::{Action, Attempt, Rule, SYSTEM_PROGRAM};
 use super::store::{BlockAll, RuleFile};
+use super::tamper::{self, HostsChange, HostsWatch};
 use super::{Config, StartMode};
 use crate::config::data_dir;
 
@@ -101,12 +103,20 @@ pub enum Event {
     Failed(String),
     /// Temporary rules ran out and were removed.
     Expired(usize),
+    /// Learning mode ended; `lockdown` tells whether lockdown is now on.
+    LearningEnded { since: u64, lockdown: bool },
+    /// The Windows hosts file changed.
+    HostsChanged(HostsChange),
+    /// Another program changed Wiresight's rules file; Wiresight's own
+    /// copy was written back (`restored`) or kept in memory only.
+    RulesFileChanged { restored: bool },
 }
 
 enum Msg {
     Changed,
     Emergency,
     Config,
+    Threats,
     Drop(DropEvent),
     Wake,
 }
@@ -117,6 +127,11 @@ struct Shared {
     status: Mutex<Status>,
     log: Mutex<BlockLog>,
     events: Mutex<VecDeque<Event>>,
+    /// Addresses to block from threat lists; `None` until the lists have
+    /// been read.
+    threats: Mutex<Option<Arc<RangeSet>>>,
+    /// Hash of the rules file as Wiresight last read or wrote it.
+    rules_hash: Mutex<Option<tamper::Hash>>,
     revision: AtomicU64,
     stop: AtomicBool,
     /// The interface changed the rules and the thread has not saved them.
@@ -148,11 +163,23 @@ impl Shared {
         let file = lock(&self.file).clone();
         let result = file.save(path);
         self.unsaved.store(false, Ordering::Relaxed);
+        if result.is_ok() {
+            *lock(&self.rules_hash) = std::fs::read(path).ok().map(|b| tamper::hash(&b));
+        }
         let mut status = lock(&self.status);
         match result {
             Ok(()) => status.file_error = None,
             Err(e) => status.file_error = Some(format!("Rules could not be saved: {e}")),
         }
+    }
+
+    /// Whether the rules file on disk is still what Wiresight last read or
+    /// wrote. `None` when there is nothing to compare.
+    fn rules_file_intact(&self) -> Option<bool> {
+        let path = self.rules_path.as_ref()?;
+        let known = (*lock(&self.rules_hash))?;
+        let now = std::fs::read(path).ok().map(|b| tamper::hash(&b));
+        Some(now == Some(known))
     }
 
     fn save_log(&self) {
@@ -166,6 +193,7 @@ impl Shared {
     fn plan(&self) -> Vec<Planned> {
         let file = lock(&self.file).clone();
         let config = lock(&self.config).clone();
+        let threats = lock(&self.threats).clone();
         plan::plan(&Inputs {
             rules: &file.rules,
             mode: file.mode,
@@ -175,7 +203,13 @@ impl Shared {
             windows_dir: &self.windows_dir,
             now: unix_now(),
             boot: self.boot,
+            threats: threats.as_deref(),
+            malware_ports: config.block_malware_ports,
         })
+    }
+
+    fn threats_known(&self) -> bool {
+        lock(&self.threats).is_some()
     }
 }
 
@@ -222,9 +256,20 @@ impl Firewall {
                 RuleFile::default()
             }
         };
+        let rules_hash = rules_path
+            .as_deref()
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| tamper::hash(&b));
         let mut file_changed = file.drop_session_rules() > 0;
         file_changed |= file.prune(now, boot) > 0;
+        let mut learning_ended = None;
+        if let Some(learning) = file.finish_learning(now, false, true) {
+            learning_ended = Some(learning);
+            file_changed = true;
+        }
         match config.start_mode {
+            // Learning decides the mode while it runs.
+            _ if file.learning.is_some() => {}
             StartMode::Keep => {}
             StartMode::Normal => {
                 file_changed |= file.mode != Mode::Normal;
@@ -253,6 +298,8 @@ impl Firewall {
             status: Mutex::new(status),
             log: Mutex::new(log),
             events: Mutex::new(VecDeque::new()),
+            threats: Mutex::new(None),
+            rules_hash: Mutex::new(rules_hash),
             revision: AtomicU64::new(1),
             stop: AtomicBool::new(false),
             unsaved: AtomicBool::new(false),
@@ -265,6 +312,12 @@ impl Firewall {
         });
         if file_changed && !hold {
             shared.save_rules();
+        }
+        if let Some(learning) = learning_ended {
+            shared.push_event(Event::LearningEnded {
+                since: learning.since,
+                lockdown: learning.then_lockdown,
+            });
         }
         let (tx, rx) = sync_channel(QUEUE);
         let thread_shared = shared.clone();
@@ -356,7 +409,38 @@ impl Firewall {
     }
 
     pub fn set_mode(&self, mode: Mode) {
-        self.update(|file| file.mode = mode);
+        self.update(|file| {
+            file.mode = mode;
+            // Choosing a mode by hand ends learning.
+            file.learning = None;
+        });
+    }
+
+    /// Add several rules in one change; returns their IDs.
+    pub fn add_rules(&self, rules: Vec<Rule>) -> Vec<u64> {
+        let mut ids = Vec::new();
+        self.update(|file| ids = file.add_all(rules, unix_now()));
+        ids
+    }
+
+    /// Start learning mode for `minutes`.
+    pub fn start_learning(&self, minutes: u32, then_lockdown: bool) {
+        self.update(|file| file.start_learning(unix_now(), minutes, then_lockdown));
+    }
+
+    /// End learning mode now; `lockdown` switches to lockdown if learning
+    /// was set to.
+    pub fn stop_learning(&self, lockdown: bool) {
+        self.update(|file| {
+            file.finish_learning(unix_now(), true, lockdown);
+        });
+    }
+
+    /// Addresses to block from threat lists (`None` while unknown).
+    pub fn set_threats(&self, threats: Option<Arc<RangeSet>>) {
+        *lock(&self.shared.threats) = threats;
+        self.shared.revision.fetch_add(1, Ordering::Relaxed);
+        self.send(Msg::Threats);
     }
 
     /// Turn "Block all" on or off.
@@ -399,6 +483,7 @@ impl Firewall {
     pub fn decide(&self, attempt: &Attempt, loopback: bool) -> (Action, Option<Cause>) {
         let file = lock(&self.shared.file).clone();
         let config = lock(&self.shared.config).clone();
+        let threats = lock(&self.shared.threats).clone();
         plan::decide(
             &Inputs {
                 rules: &file.rules,
@@ -409,10 +494,41 @@ impl Firewall {
                 windows_dir: &self.shared.windows_dir,
                 now: unix_now(),
                 boot: self.shared.boot,
+                threats: threats.as_deref(),
+                malware_ports: config.block_malware_ports,
             },
             attempt,
             loopback,
         )
+    }
+
+    /// What learning mode would add for the programs in `snapshot`.
+    pub fn learn(&self, snapshot: &wiresight_core::Snapshot) -> Vec<Rule> {
+        let file = lock(&self.shared.file).clone();
+        let Some(learning) = file.learning else {
+            return Vec::new();
+        };
+        let room = super::learn::MAX_PER_SESSION
+            .saturating_sub(file.learned_since(learning.since).count());
+        let config = lock(&self.shared.config).clone();
+        let mut rules = super::learn::learn(
+            snapshot,
+            &super::learn::Context {
+                rules: &file.rules,
+                builtins: &config.lockdown_allow,
+                self_exe: self.shared.self_exe.as_deref(),
+                windows_dir: &self.shared.windows_dir,
+                now: unix_now(),
+                boot: self.shared.boot,
+            },
+        );
+        rules.truncate(room);
+        rules
+    }
+
+    /// The Windows folder.
+    pub fn windows_dir(&self) -> PathBuf {
+        self.shared.windows_dir.clone()
     }
 
     /// The built-in lockdown exceptions in force with the current settings.
@@ -491,10 +607,16 @@ fn apply_all(
 fn sync(engine: &Engine, shared: &Shared, state: &mut SyncState, periodic: bool) {
     state.last_check = Instant::now();
     let planned = shared.plan();
+    let threats_known = shared.threats_known();
     let result = (|| -> Result<(usize, Vec<(u64, String)>), String> {
         let installed = engine.installed().map_err(|e| e.to_string())?;
         let desired: Vec<FilterSpec> = planned.iter().map(|p| p.spec.clone()).collect();
-        let changes = diff(&desired, &installed);
+        let mut changes = diff(&desired, &installed);
+        if !threats_known {
+            // The lists are still being read: keep the threat filters
+            // already in Windows rather than drop and re-add them.
+            changes.remove.retain(|f| !is_threat_key(f.key));
+        }
         let mut rule_errors = Vec::new();
         let installed = if changes.is_empty() {
             installed
@@ -514,7 +636,13 @@ fn sync(engine: &Engine, shared: &Shared, state: &mut SyncState, periodic: bool)
         let causes: HashMap<u128, Cause> = planned.iter().map(|p| (p.spec.key, p.cause)).collect();
         state.ids = installed
             .iter()
-            .filter_map(|f| causes.get(&f.key).map(|c| (f.id, (*c, f.layer))))
+            .filter_map(|f| {
+                let cause = causes
+                    .get(&f.key)
+                    .copied()
+                    .or_else(|| is_threat_key(f.key).then_some(Cause::ThreatList))?;
+                Some((f.id, (cause, f.layer)))
+            })
             .collect();
         Ok((installed.len(), rule_errors))
     })();
@@ -630,6 +758,40 @@ fn record(shared: &Shared, state: &mut SyncState, event: DropEvent) -> bool {
     true
 }
 
+/// Periodic look for changes made behind Wiresight's back: the hosts file
+/// (reported) and the rules file (reported and, if the settings say so,
+/// written back). Works without administrator rights.
+fn guard(shared: &Shared, hosts: &mut HostsWatch, hosts_path: &Path, hold: bool) {
+    let config = lock(&shared.config).clone();
+    if config.watch_hosts {
+        if let Some(change) = hosts.check(hosts_path) {
+            shared.push_event(Event::HostsChanged(change));
+            shared.changed();
+        }
+    } else {
+        *hosts = HostsWatch::default();
+    }
+    // While the file is held (it could not be read at start), it is the
+    // user's to fix; never overwrite it.
+    if hold || shared.unsaved.load(Ordering::Relaxed) {
+        return;
+    }
+    if shared.rules_file_intact() == Some(false) {
+        let restored = config.guard_rules_file;
+        if restored {
+            shared.save_rules();
+        } else {
+            // Accept the outside version as the new baseline, so the
+            // notice is not repeated every minute.
+            if let Some(path) = &shared.rules_path {
+                *lock(&shared.rules_hash) = std::fs::read(path).ok().map(|b| tamper::hash(&b));
+            }
+        }
+        shared.push_event(Event::RulesFileChanged { restored });
+        shared.changed();
+    }
+}
+
 fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bool) {
     let engine = if !wiresight_win::is_elevated() {
         lock(&shared.status).engine = EngineState::NotElevated;
@@ -668,6 +830,12 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
 
     let mut log_dirty = false;
     let mut log_saved = Instant::now();
+    let mut hosts = HostsWatch::default();
+    let hosts_path = tamper::hosts_path(&shared.windows_dir);
+    if lock(&shared.config).watch_hosts {
+        hosts.check(&hosts_path);
+    }
+    let mut last_guard = Instant::now();
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -677,6 +845,10 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
         if let Some(end) = lock(&shared.file).next_expiry() {
             timeout = timeout.min(Duration::from_secs(end.saturating_sub(now)));
         }
+        if let Some(learning) = lock(&shared.file).learning {
+            timeout = timeout.min(Duration::from_secs(learning.until.saturating_sub(now)));
+        }
+        timeout = timeout.min(CHECK_EVERY.saturating_sub(last_guard.elapsed()));
         if log_dirty {
             timeout = timeout.min(LOG_SAVE_EVERY.saturating_sub(log_saved.elapsed()));
         }
@@ -700,7 +872,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             match msg {
                 Msg::Changed => changed = true,
                 Msg::Emergency => emergency = true,
-                Msg::Config => config = true,
+                Msg::Config | Msg::Threats => config = true,
                 Msg::Drop(event) => recorded |= record(&shared, &mut state, event),
                 Msg::Wake => {}
             }
@@ -731,6 +903,19 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             shared.save_rules();
             shared.push_event(Event::Expired(expired));
             changed = true;
+        }
+        let ended = lock(&shared.file).finish_learning(unix_now(), false, true);
+        if let Some(learning) = ended {
+            shared.save_rules();
+            shared.push_event(Event::LearningEnded {
+                since: learning.since,
+                lockdown: learning.then_lockdown,
+            });
+            changed = true;
+        }
+        if last_guard.elapsed() >= CHECK_EVERY {
+            last_guard = Instant::now();
+            guard(&shared, &mut hosts, &hosts_path, hold);
         }
 
         if let Some(engine) = &engine {
@@ -807,6 +992,68 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guard_puts_the_rules_file_back() {
+        let dir = std::env::temp_dir().join(format!("wiresight-fw-guard-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("firewall-rules.json");
+        let mut shared = shared_for_tests();
+        shared.rules_path = Some(path.clone());
+        lock(&shared.file).add(
+            Rule {
+                program: Some(PathBuf::from(r"C:\a.exe")),
+                ..Rule::default()
+            },
+            1,
+        );
+        shared.save_rules();
+        let ours = std::fs::read(&path).unwrap_or_default();
+        let mut hosts = HostsWatch::default();
+        let no_hosts = dir.join("no-hosts");
+        guard(&shared, &mut hosts, &no_hosts, false);
+        assert!(lock(&shared.events).is_empty());
+        // Someone slips in another version.
+        let _ = std::fs::write(&path, br#"{"rules":[{"id":9,"action":"Allow"}]}"#);
+        guard(&shared, &mut hosts, &no_hosts, false);
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), ours);
+        assert_eq!(
+            lock(&shared.events).pop_back(),
+            Some(Event::RulesFileChanged { restored: true })
+        );
+        // Not while the file is held.
+        let _ = std::fs::write(&path, b"x");
+        guard(&shared, &mut hosts, &no_hosts, true);
+        assert!(lock(&shared.events).is_empty());
+        // With the guard off, the change is reported once and accepted.
+        lock(&shared.config).guard_rules_file = false;
+        guard(&shared, &mut hosts, &no_hosts, false);
+        guard(&shared, &mut hosts, &no_hosts, false);
+        assert_eq!(lock(&shared.events).len(), 1);
+        assert_eq!(std::fs::read(&path).unwrap_or_default(), b"x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn shared_for_tests() -> Shared {
+        Shared {
+            file: Mutex::new(RuleFile::default()),
+            config: Mutex::new(Config::default()),
+            status: Mutex::new(Status::default()),
+            log: Mutex::new(BlockLog::default()),
+            events: Mutex::new(VecDeque::new()),
+            threats: Mutex::new(None),
+            rules_hash: Mutex::new(None),
+            revision: AtomicU64::new(0),
+            stop: AtomicBool::new(false),
+            unsaved: AtomicBool::new(false),
+            rules_path: None,
+            log_path: None,
+            self_exe: None,
+            windows_dir: PathBuf::from(r"C:\Windows"),
+            boot: None,
+            on_change: Box::new(|| {}),
+        }
+    }
+
+    #[test]
     fn event_queue_is_bounded() {
         let shared = Shared {
             file: Mutex::new(RuleFile::default()),
@@ -814,6 +1061,8 @@ mod tests {
             status: Mutex::new(Status::default()),
             log: Mutex::new(BlockLog::default()),
             events: Mutex::new(VecDeque::new()),
+            threats: Mutex::new(None),
+            rules_hash: Mutex::new(None),
             revision: AtomicU64::new(0),
             stop: AtomicBool::new(false),
             unsaved: AtomicBool::new(false),
@@ -834,22 +1083,7 @@ mod tests {
 
     #[test]
     fn records_only_drops_from_known_filters() {
-        let shared = Shared {
-            file: Mutex::new(RuleFile::default()),
-            config: Mutex::new(Config::default()),
-            status: Mutex::new(Status::default()),
-            log: Mutex::new(BlockLog::default()),
-            events: Mutex::new(VecDeque::new()),
-            revision: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            unsaved: AtomicBool::new(false),
-            rules_path: None,
-            log_path: None,
-            self_exe: None,
-            windows_dir: PathBuf::from(r"C:\Windows"),
-            boot: None,
-            on_change: Box::new(|| {}),
-        };
+        let shared = shared_for_tests();
         let mut state = SyncState {
             ids: HashMap::from([(77, (Cause::Lockdown, Layer::ConnectV4))]),
             in_step: true,

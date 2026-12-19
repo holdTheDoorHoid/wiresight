@@ -237,6 +237,7 @@ pub enum ConnCol {
     Services,
     Publisher,
     Path,
+    ThreatList,
 }
 
 impl ConnCol {
@@ -272,6 +273,7 @@ impl TableColumn for ConnCol {
         ConnCol::Place,
         ConnCol::Org,
         ConnCol::Asn,
+        ConnCol::ThreatList,
         ConnCol::Down,
         ConnCol::Up,
         ConnCol::TotalDown,
@@ -306,6 +308,7 @@ impl TableColumn for ConnCol {
             ConnCol::Services => "Services",
             ConnCol::Publisher => "Publisher",
             ConnCol::Path => "Path",
+            ConnCol::ThreatList => "Threat list",
         }
     }
 
@@ -333,6 +336,10 @@ impl TableColumn for ConnCol {
             ConnCol::Services => "Windows services in the owning process",
             ConnCol::Publisher => "Who signed the owning program",
             ConnCol::Path => "Full path of the owning program",
+            ConnCol::ThreatList => {
+                "Threat lists that name the other end's address or host name (Firewall › Threat \
+                 lists)"
+            }
         }
     }
 
@@ -353,6 +360,7 @@ impl TableColumn for ConnCol {
             ConnCol::Services => 200.0,
             ConnCol::Publisher => 170.0,
             ConnCol::Path => 300.0,
+            ConnCol::ThreatList => 150.0,
             _ => 84.0,
         }
     }

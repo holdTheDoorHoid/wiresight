@@ -6,7 +6,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use super::plan::Mode;
-use super::rule::{Lifetime, Rule};
+use super::rule::{Lifetime, Origin, Rule};
 
 /// Current file layout.
 const VERSION: u32 = 1;
@@ -20,6 +20,20 @@ pub struct BlockAll {
     pub boot: Option<u64>,
 }
 
+/// Learning mode is on: programs that go online get Allow rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Learning {
+    /// Unix time it started.
+    pub since: u64,
+    /// Unix time it ends.
+    pub until: u64,
+    /// Switch to lockdown when it ends.
+    pub then_lockdown: bool,
+}
+
+/// Longest learning period, in minutes (a week).
+pub const MAX_LEARN_MINUTES: u32 = 7 * 24 * 60;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuleFile {
@@ -29,6 +43,7 @@ pub struct RuleFile {
     pub rules: Vec<Rule>,
     /// The next rule gets this ID.
     pub next_id: u64,
+    pub learning: Option<Learning>,
 }
 
 impl Default for RuleFile {
@@ -39,6 +54,7 @@ impl Default for RuleFile {
             block_all: None,
             rules: Vec::new(),
             next_id: 1,
+            learning: None,
         }
     }
 }
@@ -166,14 +182,54 @@ impl RuleFile {
             .min()
     }
 
-    /// Emergency stop: no mode, no "Block all", every rule turned off (but
-    /// kept, so it can be turned on again).
+    /// Emergency stop: no mode, no "Block all", no learning, every rule
+    /// turned off (but kept, so it can be turned on again).
     pub fn switch_off(&mut self) {
         self.mode = Mode::Normal;
         self.block_all = None;
+        self.learning = None;
         for rule in &mut self.rules {
             rule.enabled = false;
         }
+    }
+
+    /// Start learning for `minutes`. Learning runs in normal mode, so
+    /// programs can go online and be seen; lockdown follows if asked.
+    pub fn start_learning(&mut self, now: u64, minutes: u32, then_lockdown: bool) {
+        let minutes = minutes.clamp(1, MAX_LEARN_MINUTES);
+        self.learning = Some(Learning {
+            since: now,
+            until: now + u64::from(minutes) * 60,
+            then_lockdown,
+        });
+        self.mode = Mode::Normal;
+    }
+
+    /// End learning if its time is up (or now, with `force`). Returns how
+    /// it was set up; switches to lockdown if it asked for that and
+    /// `apply` is true.
+    pub fn finish_learning(&mut self, now: u64, force: bool, apply: bool) -> Option<Learning> {
+        let learning = self.learning?;
+        if !force && now < learning.until {
+            return None;
+        }
+        self.learning = None;
+        if learning.then_lockdown && apply {
+            self.mode = Mode::Lockdown;
+        }
+        Some(learning)
+    }
+
+    /// Rules learning mode added since `since`.
+    pub fn learned_since(&self, since: u64) -> impl Iterator<Item = &Rule> {
+        self.rules
+            .iter()
+            .filter(move |r| r.origin == Origin::Learned && r.created >= since)
+    }
+
+    /// Add several rules at once; returns their IDs.
+    pub fn add_all(&mut self, rules: Vec<Rule>, now: u64) -> Vec<u64> {
+        rules.into_iter().map(|r| self.add(r, now)).collect()
     }
 }
 
@@ -287,6 +343,45 @@ mod tests {
         assert!(file.block_all.is_none());
         assert_eq!(file.drop_session_rules(), 1);
         assert_eq!(file.rules.len(), 2);
+    }
+
+    #[test]
+    fn learning_starts_and_ends() {
+        let mut file = RuleFile {
+            mode: Mode::Lockdown,
+            ..RuleFile::default()
+        };
+        file.start_learning(1000, 60, true);
+        assert_eq!(file.mode, Mode::Normal);
+        assert_eq!(file.learning.map(|l| l.until), Some(1000 + 3600));
+        assert_eq!(file.finish_learning(2000, false, true), None);
+        file.add(
+            Rule {
+                origin: Origin::Learned,
+                ..rule()
+            },
+            1500,
+        );
+        file.add(rule(), 1500);
+        assert_eq!(file.learned_since(1000).count(), 1);
+        assert_eq!(file.learned_since(1600).count(), 0);
+        let ended = file.finish_learning(4600, false, true);
+        assert_eq!(ended.map(|l| l.then_lockdown), Some(true));
+        assert_eq!(file.mode, Mode::Lockdown);
+        assert!(file.learning.is_none());
+        // Stopped early without lockdown.
+        file.start_learning(5000, 0, true);
+        assert_eq!(file.learning.map(|l| l.until), Some(5060));
+        assert!(file.finish_learning(5001, true, false).is_some());
+        assert_eq!(file.mode, Mode::Normal);
+        // Never longer than a week.
+        file.start_learning(0, u32::MAX, false);
+        assert_eq!(
+            file.learning.map(|l| l.until),
+            Some(u64::from(MAX_LEARN_MINUTES) * 60)
+        );
+        file.switch_off();
+        assert!(file.learning.is_none());
     }
 
     #[test]

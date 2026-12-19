@@ -68,7 +68,25 @@ cloud service behind it.
   sentence. More specific rules win, and the page shows the order and can
   test which rule would decide a connection. Blocked attempts are logged
   with "Allow this". *Remove all Wiresight rules*, or
-  `wiresight --firewall-off`, undoes everything.
+  `wiresight --firewall-off`, undoes everything. Also:
+  - *Learning mode*: for a time you choose, each program that goes online
+    gets an Allow rule, then lockdown can switch on. Learned rules are
+    marked and listed for review.
+  - *Profiles*: suggested rules for about 20 known programs (checked by
+    signer, not just file name) and Windows features such as network
+    discovery, Remote Desktop and the built-in VPN.
+  - *Local network only*: allow a program to reach your own network but not
+    the internet, from its right-click menu or with the address
+    `local network` in any rule.
+  - An optional block on about 300 ports known from old malware.
+  - Tamper checks: Wiresight's rules file is put back if another program
+    changes it, and changes to the Windows hosts file are reported (it is
+    only read, never changed).
+  - *Threat lists* (off until you turn one on): Spamhaus DROP, abuse.ch
+    Feodo Tracker, CINS Army, blocklist.de and StevenBlack's hosts list.
+    Connections to listed addresses or names are marked in a *Threat list*
+    column on the Connections page, can raise an alert, and (for address
+    lists) can be blocked by the firewall.
 - **Network** – the devices on your local network: address, name (from
   mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
   the kind of device, and when it was first and last seen. Port scans of
@@ -120,6 +138,11 @@ works and the app offers to restart as administrator.
     a monthly data budget.
   - Network: active scans reach only private addresses on your own
     networks. The optional maker list comes from `standards-oui.ieee.org`.
+  - Threat lists: each list you turn on is downloaded from its publisher
+    and nowhere else (`www.spamhaus.org`, `feodotracker.abuse.ch`,
+    `cinsscore.com`, `lists.blocklist.de`, `raw.githubusercontent.com`),
+    no more often than the publisher allows. Your connections are checked
+    against the saved copy on this PC and never sent anywhere.
 - Host names come from this PC's own DNS cache and send nothing. Reverse DNS
   lookups, which do send a query per address, are an opt-in setting.
 - The API key is kept in the Windows Credential Manager, not in a file.
@@ -173,7 +196,11 @@ for monitoring.
   good" are kept by Windows after the app closes, so uninstalling should
   start with `wiresight --firewall-off`. Wiresight's Allow rules cannot
   override blocks set in Windows Defender Firewall. A rule on `svchost.exe`
-  covers every service it hosts.
+  covers every service it hosts. Learning mode watches open connections
+  every few seconds, so a program that connects and disconnects in between
+  can be missed; it then asks in lockdown as usual.
+- Threat lists are made by others and can be wrong. Blocking is capped at
+  40,000 address ranges, and host-name lists can only mark and alert.
 - The firewall, network scans and internet tests have been tested with unit
   tests and on one PC, not yet widely on real networks.
 - Traffic through a VPN is counted twice in the machine-wide rate: once on the
@@ -190,7 +217,7 @@ for monitoring.
    running the window as administrator, and "first time on the network"
    alerts.
 2. Firewall rules per Windows service and per Store app.
-3. Host names from DNS activity as it happens, and optional local blocklists.
+3. Host names from DNS activity as it happens.
 4. Process tree view.
 
 ## Related projects
@@ -201,6 +228,21 @@ cover parts of the same ground and are worth a look.
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+### Data from other projects
+
+- The application profiles, Windows exceptions and malware port list in
+  `crates/wiresight-collect/src/firewall/profiles.rs` are adapted from
+  [TinyWall](https://github.com/pylorak/TinyWall) by Károly Pados,
+  licensed GPL-3.0. Wiresight's code is its own; only this data was
+  adapted, and it is marked in the source.
+- Threat lists are not included in Wiresight. When you turn one on, it is
+  downloaded from its publisher under the publisher's terms, which the
+  Firewall page shows with a link: the Spamhaus DROP list (© The Spamhaus
+  Project, free to use with credit), abuse.ch Feodo Tracker (CC0), the CINS
+  Army list by Sentinel IPS, blocklist.de, and StevenBlack/hosts (MIT, with
+  data from several sources under their own terms, some for non-commercial
+  use only).
 
 Wiresight is an independent project. It is not affiliated with or
 endorsed by GlassWire or its owners, and contains none of their code.

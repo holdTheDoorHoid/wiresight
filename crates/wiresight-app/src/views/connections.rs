@@ -6,6 +6,7 @@ use std::net::IpAddr;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
 use egui_extras::TableBuilder;
+use wiresight_collect::firewall::feeds::ThreatIndex;
 use wiresight_collect::intel::Intel;
 use wiresight_core::{AddrScope, ProcessEntry, Protocol, Snapshot, Socket, SocketInfo, Traffic};
 
@@ -57,6 +58,8 @@ struct Row<'a> {
     name: &'a str,
     /// Country and network owner of the remote address.
     brief: Brief,
+    /// Threat lists naming the remote address or host; empty if none.
+    threat: String,
 }
 
 impl Row<'_> {
@@ -90,6 +93,7 @@ fn visible<'a>(
     needle: &str,
     hide_loopback: bool,
     listening_only: bool,
+    threats: &ThreatIndex,
 ) -> Vec<Row<'a>> {
     snapshot
         .sockets
@@ -99,14 +103,22 @@ fn visible<'a>(
         .filter(|(_, s)| !hide_loopback || s.leaves_machine())
         .map(|(index, socket)| {
             let process = snapshot.process(socket.pid);
+            let info = snapshot.socket_info(index);
+            let threat = match socket.remote {
+                Some(r) if !threats.is_empty() => {
+                    threats.names(Some(r.ip()), info.and_then(|i| i.host.as_deref()))
+                }
+                _ => String::new(),
+            };
             Row {
                 socket,
-                info: snapshot.socket_info(index),
+                info,
                 process,
                 name: process.map_or("(exited)", |p| p.info.name.as_str()),
                 brief: socket
                     .remote
                     .map_or_else(Brief::default, |r| remote::brief(intel, r.ip())),
+                threat,
             }
         })
         .filter(|row| {
@@ -165,6 +177,7 @@ fn compare(a: &Row, b: &Row, col: ConnCol) -> Ordering {
             .process
             .and_then(|p| p.info.exe.as_ref())
             .cmp(&b.process.and_then(|p| p.info.exe.as_ref())),
+        ConnCol::ThreatList => known_first(&a.threat, &b.threat),
     }
 }
 
@@ -246,6 +259,8 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
             .map_or_else(dash, |exe| {
                 RichText::new(exe.display().to_string()).color(MUTED)
             }),
+        ConnCol::ThreatList if row.threat.is_empty() => dash(),
+        ConnCol::ThreatList => RichText::new(row.threat.as_str()).color(theme::ALERT),
     }
 }
 
@@ -261,12 +276,14 @@ impl App {
         let now = App::wall_clock();
         let measuring = snapshot.traffic_source.is_measuring();
         let intel = self.remote_page.intel.clone();
+        let threats = self.firewall_page.threat_index();
         let mut rows = visible(
             &snapshot,
             &intel,
             &needle,
             self.prefs.hide_loopback,
             self.prefs.listening_only,
+            &threats,
         );
         let (by, descending) = self.prefs.connection_sort;
         rows.sort_by(|a, b| {
