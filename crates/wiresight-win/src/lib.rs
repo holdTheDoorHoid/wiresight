@@ -16,7 +16,11 @@ mod etw;
 #[cfg(windows)]
 mod icmp;
 #[cfg(windows)]
+mod localtime;
+#[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod resolvers;
 #[cfg(windows)]
 mod services;
 #[cfg(windows)]
@@ -51,7 +55,11 @@ pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
 #[cfg(windows)]
+pub use localtime::utc_offset_minutes;
+#[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
+#[cfg(windows)]
+pub use resolvers::{InternetFacts, internet_facts};
 #[cfg(windows)]
 pub use services::{ServiceInfo, services_by_pid};
 #[cfg(windows)]
@@ -147,6 +155,63 @@ mod fallback {
         pub sent: u64,
         pub received: u64,
     }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PingOutcome {
+        Reply {
+            rtt: std::time::Duration,
+            ttl: Option<u8>,
+            from: std::net::IpAddr,
+        },
+        TtlExpired {
+            rtt: std::time::Duration,
+            from: std::net::IpAddr,
+        },
+        Unreachable {
+            from: Option<std::net::IpAddr>,
+            status: u32,
+        },
+        TimedOut,
+        Failed(u32),
+    }
+    impl PingOutcome {
+        pub fn rtt(&self) -> Option<std::time::Duration> {
+            match self {
+                PingOutcome::Reply { rtt, .. } => Some(*rtt),
+                _ => None,
+            }
+        }
+    }
+    #[derive(Debug, Clone, Copy)]
+    pub struct PingOptions {
+        pub timeout: std::time::Duration,
+        pub ttl: Option<u8>,
+        pub payload: u16,
+    }
+    impl Default for PingOptions {
+        fn default() -> Self {
+            PingOptions {
+                timeout: std::time::Duration::from_secs(1),
+                ttl: None,
+                payload: 32,
+            }
+        }
+    }
+    pub fn ping(_target: std::net::IpAddr, _options: &PingOptions) -> PingOutcome {
+        PingOutcome::Failed(0)
+    }
+
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct InternetFacts {
+        pub gateways: Vec<std::net::IpAddr>,
+        pub dns_servers: Vec<std::net::IpAddr>,
+    }
+    pub fn internet_facts() -> Result<InternetFacts, Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn utc_offset_minutes(_unix_secs: i64) -> Option<i32> {
+        None
+    }
+
     #[derive(Debug)]
     pub struct NetTrace;
     impl NetTrace {
