@@ -1,0 +1,904 @@
+//! From rules and mode to the exact filters Windows should have. Pure: no
+//! I/O, so the result can be tested and compared with what is installed.
+
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use wiresight_win::wfp::{AppId, Condition, FilterAction, FilterSpec, Layer, Persistence};
+
+use super::rule::{
+    Action, Attempt, Direction, Lifetime, PortRange, Protocol, Remote, Rule, SYSTEM_PROGRAM,
+    precedence,
+};
+
+/// Traffic that never leaves this PC is always let through by Wiresight.
+const WEIGHT_LOOPBACK: u64 = 1_000_000;
+/// "Block all" sits under the loopback exception and above every rule.
+const WEIGHT_BLOCK_ALL: u64 = 900_000;
+/// Rules (including the built-in lockdown exceptions) sit in this band.
+const WEIGHT_RULES: u64 = 10_000;
+/// Lockdown's catch-all block is the last thing looked at.
+const WEIGHT_LOCKDOWN: u64 = 100;
+
+/// How the firewall treats traffic no rule mentions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum Mode {
+    /// Everything is allowed except what rules block.
+    #[default]
+    Normal,
+    /// Outgoing connections are blocked unless a rule (or a built-in
+    /// exception) allows them.
+    Lockdown,
+}
+
+impl Mode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Mode::Normal => "Normal",
+            Mode::Lockdown => "Lockdown",
+        }
+    }
+}
+
+/// Exceptions that keep Windows working in lockdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Builtins {
+    /// Name lookups through the DNS Client service.
+    pub dns: bool,
+    /// Getting an address from the router (DHCP and DHCPv6).
+    pub dhcp: bool,
+    /// Windows Time synchronisation.
+    pub time: bool,
+    /// The connectivity check behind the taskbar's network icon.
+    pub network_check: bool,
+    /// File and printer sharing (the kernel) on the local network.
+    pub file_sharing: bool,
+    /// Windows services over HTTPS, which includes Windows Update.
+    pub windows_services: bool,
+}
+
+impl Default for Builtins {
+    fn default() -> Self {
+        Builtins {
+            dns: true,
+            dhcp: true,
+            time: true,
+            network_check: true,
+            file_sharing: true,
+            windows_services: false,
+        }
+    }
+}
+
+/// A built-in exception.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Builtin {
+    Wiresight,
+    Dns,
+    Dhcp,
+    Time,
+    NetworkCheck,
+    FileSharing,
+    WindowsServices,
+}
+
+impl Builtin {
+    pub const ALL: [Builtin; 7] = [
+        Builtin::Wiresight,
+        Builtin::Dns,
+        Builtin::Dhcp,
+        Builtin::Time,
+        Builtin::NetworkCheck,
+        Builtin::FileSharing,
+        Builtin::WindowsServices,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Builtin::Wiresight => "Wiresight itself",
+            Builtin::Dns => "Name lookups (DNS Client)",
+            Builtin::Dhcp => "Getting a network address (DHCP)",
+            Builtin::Time => "Clock sync (Windows Time)",
+            Builtin::NetworkCheck => "Network status check",
+            Builtin::FileSharing => "File and printer sharing on the local network",
+            Builtin::WindowsServices => "Windows services over HTTPS, including Windows Update",
+        }
+    }
+
+    pub fn explain(self) -> &'static str {
+        match self {
+            Builtin::Wiresight => {
+                "So address lookups and VirusTotal checks keep working. Always on."
+            }
+            Builtin::Dns => {
+                "svchost.exe to port 53. Without it no program can turn names into addresses."
+            }
+            Builtin::Dhcp => {
+                "UDP ports 67/68 and 546/547. Without it the PC loses its address when the lease ends."
+            }
+            Builtin::Time => "svchost.exe to UDP port 123.",
+            Builtin::NetworkCheck => {
+                "svchost.exe to TCP port 80. Without it Windows shows \"No internet\" and some apps refuse to connect."
+            }
+            Builtin::FileSharing => {
+                "The Windows kernel (System) to private network addresses: shared folders, NAS drives and printers."
+            }
+            Builtin::WindowsServices => {
+                "svchost.exe to TCP port 443. Shared by many Windows services, so it is off by default."
+            }
+        }
+    }
+
+    fn enabled(self, builtins: &Builtins) -> bool {
+        match self {
+            Builtin::Wiresight => true,
+            Builtin::Dns => builtins.dns,
+            Builtin::Dhcp => builtins.dhcp,
+            Builtin::Time => builtins.time,
+            Builtin::NetworkCheck => builtins.network_check,
+            Builtin::FileSharing => builtins.file_sharing,
+            Builtin::WindowsServices => builtins.windows_services,
+        }
+    }
+}
+
+/// Why a filter exists; blocked connections are traced back to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Cause {
+    Rule(u64),
+    Builtin(Builtin),
+    Lockdown,
+    BlockAll,
+    Loopback,
+}
+
+/// A filter to install and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Planned {
+    pub spec: FilterSpec,
+    pub cause: Cause,
+}
+
+/// Everything the plan depends on.
+#[derive(Debug, Clone)]
+pub struct Inputs<'a> {
+    pub rules: &'a [Rule],
+    pub mode: Mode,
+    pub block_all: bool,
+    pub builtins: &'a Builtins,
+    /// Wiresight's own executable, allowed in lockdown.
+    pub self_exe: Option<&'a Path>,
+    /// The Windows folder, for svchost.exe.
+    pub windows_dir: &'a Path,
+    pub now: u64,
+    pub boot: Option<u64>,
+}
+
+fn rule_weight(rule: &Rule) -> u64 {
+    WEIGHT_RULES
+        + u64::from(rule.specificity()) * 10
+        + if rule.action == Action::Block { 5 } else { 0 }
+}
+
+fn persistence(lifetime: Lifetime) -> Persistence {
+    match lifetime {
+        Lifetime::Always => Persistence::Persistent,
+        Lifetime::Until(_) | Lifetime::UntilReboot { .. } => Persistence::UntilReboot,
+        Lifetime::WhileOpen => Persistence::Session,
+    }
+}
+
+/// Stable key for a filter: a hash of everything about it, so any change
+/// gives a new key and the reconcile step only has to compare keys.
+fn key_for(spec: &FilterSpec) -> u128 {
+    let canonical = format!(
+        "{:?}|{:?}|{:?}|{}|{:?}|{}|{}",
+        spec.layer,
+        spec.action,
+        spec.persistence,
+        spec.weight,
+        spec.conditions,
+        spec.name,
+        spec.description
+    );
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    spec.persistence.stamp(u128::from_be_bytes(bytes))
+}
+
+fn remote_conditions(remote: &Remote) -> Condition {
+    match *remote {
+        Remote::Address(IpAddr::V4(a)) => Condition::RemoteV4 {
+            addr: a,
+            prefix: 32,
+        },
+        Remote::Address(IpAddr::V6(a)) => Condition::RemoteV6 {
+            addr: a,
+            prefix: 128,
+        },
+        Remote::Network {
+            addr: IpAddr::V4(a),
+            prefix,
+        } => Condition::RemoteV4 { addr: a, prefix },
+        Remote::Network {
+            addr: IpAddr::V6(a),
+            prefix,
+        } => Condition::RemoteV6 { addr: a, prefix },
+        Remote::Range {
+            first: IpAddr::V4(a),
+            last: IpAddr::V4(b),
+        } => Condition::RemoteV4Range(a, b),
+        Remote::Range { first, last } => {
+            let six = |ip: IpAddr| match ip {
+                IpAddr::V6(v6) => v6,
+                IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+            };
+            Condition::RemoteV6Range(six(first), six(last))
+        }
+    }
+}
+
+/// Filters for one rule: one per layer it touches.
+fn rule_filters(
+    rule: &Rule,
+    weight: u64,
+    persistence: Persistence,
+    cause: Cause,
+    label: &str,
+) -> Vec<Planned> {
+    let mut layers = Vec::new();
+    let families: &[bool] = match &rule.remote {
+        Some(r) if r.is_v6() => &[true],
+        Some(_) => &[false],
+        None => &[false, true],
+    };
+    for &v6 in families {
+        if rule.direction.outbound() {
+            layers.push(if v6 {
+                Layer::ConnectV6
+            } else {
+                Layer::ConnectV4
+            });
+        }
+        if rule.direction.inbound() {
+            layers.push(if v6 { Layer::AcceptV6 } else { Layer::AcceptV4 });
+        }
+    }
+    let mut conditions = Vec::new();
+    if let Some(program) = &rule.program {
+        conditions.push(Condition::App(if program.as_os_str() == SYSTEM_PROGRAM {
+            AppId::System
+        } else {
+            AppId::Path(program.clone())
+        }));
+    }
+    if let Some(remote) = &rule.remote {
+        conditions.push(remote_conditions(remote));
+    }
+    conditions.extend(
+        rule.remote_ports
+            .iter()
+            .map(|p| Condition::RemotePort(p.first, p.last)),
+    );
+    conditions.extend(
+        rule.local_ports
+            .iter()
+            .map(|p| Condition::LocalPort(p.first, p.last)),
+    );
+    if let Some(n) = rule.protocol.number() {
+        conditions.push(Condition::Protocol(n));
+    }
+    let action = match rule.action {
+        Action::Allow => FilterAction::Permit,
+        Action::Block => FilterAction::Block,
+    };
+    layers
+        .into_iter()
+        .map(|layer| {
+            let mut spec = FilterSpec {
+                key: 0,
+                name: format!("Wiresight: {}", rule.summary()),
+                description: label.to_owned(),
+                layer,
+                action,
+                weight,
+                persistence,
+                conditions: conditions.clone(),
+            };
+            spec.key = key_for(&spec);
+            Planned { spec, cause }
+        })
+        .collect()
+}
+
+/// The built-in lockdown exceptions as rules.
+pub fn builtin_rules(
+    builtins: &Builtins,
+    self_exe: Option<&Path>,
+    windows_dir: &Path,
+) -> Vec<(Builtin, Rule)> {
+    let svchost = windows_dir.join("System32").join("svchost.exe");
+    let allow = |program: Option<PathBuf>, protocol, remote_ports: &[u16]| Rule {
+        action: Action::Allow,
+        program,
+        protocol,
+        remote_ports: remote_ports.iter().map(|&p| PortRange::one(p)).collect(),
+        direction: Direction::Outbound,
+        ..Rule::default()
+    };
+    let mut out = Vec::new();
+    for builtin in Builtin::ALL {
+        if !builtin.enabled(builtins) {
+            continue;
+        }
+        match builtin {
+            Builtin::Wiresight => {
+                if let Some(exe) = self_exe {
+                    out.push((builtin, allow(Some(exe.to_path_buf()), Protocol::Any, &[])));
+                }
+            }
+            Builtin::Dns => out.push((builtin, allow(Some(svchost.clone()), Protocol::Any, &[53]))),
+            Builtin::Dhcp => out.push((
+                builtin,
+                Rule {
+                    local_ports: vec![PortRange::one(68), PortRange::one(546)],
+                    ..allow(None, Protocol::Udp, &[67, 547])
+                },
+            )),
+            Builtin::Time => {
+                out.push((builtin, allow(Some(svchost.clone()), Protocol::Udp, &[123])))
+            }
+            Builtin::NetworkCheck => {
+                out.push((builtin, allow(Some(svchost.clone()), Protocol::Tcp, &[80])))
+            }
+            Builtin::WindowsServices => {
+                out.push((builtin, allow(Some(svchost.clone()), Protocol::Tcp, &[443])))
+            }
+            Builtin::FileSharing => {
+                for network in [
+                    "10.0.0.0/8",
+                    "172.16.0.0/12",
+                    "192.168.0.0/16",
+                    "169.254.0.0/16",
+                    "fe80::/10",
+                    "fc00::/7",
+                ] {
+                    out.push((
+                        builtin,
+                        Rule {
+                            remote: Remote::parse(network).ok(),
+                            ..allow(Some(PathBuf::from(SYSTEM_PROGRAM)), Protocol::Any, &[])
+                        },
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn bare(
+    name: &str,
+    layer: Layer,
+    action: FilterAction,
+    weight: u64,
+    persistence: Persistence,
+    conditions: Vec<Condition>,
+    cause: Cause,
+) -> Planned {
+    let mut spec = FilterSpec {
+        key: 0,
+        name: format!("Wiresight: {name}"),
+        description: name.to_owned(),
+        layer,
+        action,
+        weight,
+        persistence,
+        conditions,
+    };
+    spec.key = key_for(&spec);
+    Planned { spec, cause }
+}
+
+/// Every filter Windows should have for these inputs. Empty when nothing
+/// is blocked, so a Wiresight that blocks nothing leaves nothing behind.
+pub fn plan(inputs: &Inputs) -> Vec<Planned> {
+    let mut out = Vec::new();
+    let mut rules: Vec<&Rule> = inputs
+        .rules
+        .iter()
+        .filter(|r| r.enabled && !r.expired(inputs.now, inputs.boot) && r.validate().is_ok())
+        .collect();
+    rules.sort_by(|a, b| precedence(a, b));
+    for rule in rules {
+        out.extend(rule_filters(
+            rule,
+            rule_weight(rule),
+            persistence(rule.lifetime),
+            Cause::Rule(rule.id),
+            &format!("Rule {}", rule.id),
+        ));
+    }
+
+    if inputs.mode == Mode::Lockdown {
+        for (builtin, rule) in builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir) {
+            out.extend(rule_filters(
+                &rule,
+                rule_weight(&rule),
+                Persistence::Persistent,
+                Cause::Builtin(builtin),
+                &format!("Lockdown exception: {}", builtin.label()),
+            ));
+        }
+        for layer in [Layer::ConnectV4, Layer::ConnectV6] {
+            out.push(bare(
+                "Lockdown: block outgoing connections no rule allows",
+                layer,
+                FilterAction::Block,
+                WEIGHT_LOCKDOWN,
+                Persistence::Persistent,
+                Vec::new(),
+                Cause::Lockdown,
+            ));
+        }
+    }
+
+    if inputs.block_all {
+        for layer in Layer::ALL {
+            out.push(bare(
+                "Block all network traffic",
+                layer,
+                FilterAction::Block,
+                WEIGHT_BLOCK_ALL,
+                Persistence::UntilReboot,
+                Vec::new(),
+                Cause::BlockAll,
+            ));
+        }
+    }
+
+    // Nothing of ours to override, so no exception is needed either.
+    let blocks = out.iter().any(|p| p.spec.action == FilterAction::Block);
+    if !blocks {
+        // Allow rules alone change nothing (everything is allowed), so
+        // leave Windows untouched.
+        return Vec::new();
+    }
+    for layer in Layer::ALL {
+        out.push(bare(
+            "Traffic that stays on this PC",
+            layer,
+            FilterAction::Permit,
+            WEIGHT_LOOPBACK,
+            Persistence::Persistent,
+            vec![Condition::Loopback],
+            Cause::Loopback,
+        ));
+    }
+    out
+}
+
+/// What Wiresight would do with `attempt`, worked out the same way Windows
+/// arbitrates the planned filters: the highest-weight match decides. For
+/// the interface ("which rule decides?") and for tests.
+pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Option<Cause>) {
+    if loopback {
+        return (Action::Allow, None);
+    }
+    if inputs.block_all {
+        return (Action::Block, Some(Cause::BlockAll));
+    }
+    let mut candidates: Vec<(u64, Action, Cause)> = inputs
+        .rules
+        .iter()
+        .filter(|r| r.enabled && !r.expired(inputs.now, inputs.boot) && r.validate().is_ok())
+        .filter(|r| r.matches(attempt))
+        .map(|r| (rule_weight(r), r.action, Cause::Rule(r.id)))
+        .collect();
+    if inputs.mode == Mode::Lockdown {
+        candidates.extend(
+            builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir)
+                .into_iter()
+                .filter(|(_, r)| r.matches(attempt))
+                .map(|(b, r)| (rule_weight(&r), r.action, Cause::Builtin(b))),
+        );
+        if attempt.outbound {
+            candidates.push((WEIGHT_LOCKDOWN, Action::Block, Cause::Lockdown));
+        }
+    }
+    candidates
+        .into_iter()
+        .max_by(|a, b| {
+            a.0.cmp(&b.0)
+                // Equal weights only happen between rules of the same
+                // action; prefer a rule over a built-in for the label.
+                .then_with(|| matches!(a.2, Cause::Rule(_)).cmp(&matches!(b.2, Cause::Rule(_))))
+        })
+        .map_or((Action::Allow, None), |(_, action, cause)| {
+            (action, Some(cause))
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::firewall::rule::parse_ports;
+
+    fn windows() -> PathBuf {
+        PathBuf::from(r"C:\Windows")
+    }
+
+    fn chrome() -> PathBuf {
+        PathBuf::from(r"C:\Program Files\Chrome\chrome.exe")
+    }
+
+    fn inputs<'a>(
+        rules: &'a [Rule],
+        mode: Mode,
+        builtins: &'a Builtins,
+        dir: &'a Path,
+    ) -> Inputs<'a> {
+        Inputs {
+            rules,
+            mode,
+            block_all: false,
+            builtins,
+            self_exe: Some(Path::new(r"C:\Tools\wiresight.exe")),
+            windows_dir: dir,
+            now: 1000,
+            boot: Some(10),
+        }
+    }
+
+    fn attempt<'a>(program: &'a Path, remote: &str, port: u16, protocol: u8) -> Attempt<'a> {
+        Attempt {
+            program: Some(program),
+            remote: remote.parse().ok(),
+            remote_port: port,
+            local_port: 50_000,
+            protocol,
+            outbound: true,
+        }
+    }
+
+    #[test]
+    fn nothing_blocked_means_no_filters() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        assert!(plan(&inputs(&[], Mode::Normal, &builtins, &dir)).is_empty());
+        let allow_only = [Rule {
+            id: 1,
+            action: Action::Allow,
+            program: Some(chrome()),
+            ..Rule::default()
+        }];
+        assert!(plan(&inputs(&allow_only, Mode::Normal, &builtins, &dir)).is_empty());
+    }
+
+    #[test]
+    fn rule_becomes_one_filter_per_layer() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let rules = [Rule {
+            id: 1,
+            program: Some(chrome()),
+            direction: Direction::Both,
+            ..Rule::default()
+        }];
+        let planned = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        let from_rule: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Rule(1))
+            .collect();
+        assert_eq!(from_rule.len(), 4);
+        assert!(
+            from_rule
+                .iter()
+                .all(|p| p.spec.persistence == Persistence::Persistent)
+        );
+        // Plus the loopback exception on every layer.
+        assert_eq!(planned.len(), 8);
+
+        let v4_only = [Rule {
+            id: 2,
+            remote: Remote::parse("1.2.3.4").ok(),
+            remote_ports: parse_ports("443").unwrap_or_default(),
+            protocol: Protocol::Tcp,
+            lifetime: Lifetime::Until(5000),
+            ..Rule::default()
+        }];
+        let planned = plan(&inputs(&v4_only, Mode::Normal, &builtins, &dir));
+        let filter = planned
+            .iter()
+            .find(|p| p.cause == Cause::Rule(2))
+            .map(|p| p.spec.clone());
+        let Some(filter) = filter else {
+            panic!("no filter for the rule");
+        };
+        assert_eq!(filter.layer, Layer::ConnectV4);
+        assert_eq!(filter.persistence, Persistence::UntilReboot);
+        assert_eq!(
+            filter.conditions,
+            vec![
+                Condition::RemoteV4 {
+                    addr: "1.2.3.4".parse().unwrap_or(std::net::Ipv4Addr::UNSPECIFIED),
+                    prefix: 32
+                },
+                Condition::RemotePort(443, 443),
+                Condition::Protocol(6),
+            ]
+        );
+        assert_eq!(
+            Persistence::of_key(filter.key),
+            Some(Persistence::UntilReboot)
+        );
+    }
+
+    #[test]
+    fn keys_are_stable_and_change_with_content() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let mut rules = vec![Rule {
+            id: 1,
+            program: Some(chrome()),
+            ..Rule::default()
+        }];
+        let a = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        let b = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        assert_eq!(a, b);
+        rules[0].remote_ports = vec![PortRange::one(80)];
+        let c = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        let key = |p: &[Planned]| {
+            p.iter()
+                .find(|x| x.cause == Cause::Rule(1))
+                .map(|x| x.spec.key)
+        };
+        assert_ne!(key(&a), key(&c));
+        // Unrelated filters keep their keys.
+        let loop_key = |p: &[Planned]| {
+            p.iter()
+                .find(|x| x.cause == Cause::Loopback)
+                .map(|x| x.spec.key)
+        };
+        assert_eq!(loop_key(&a), loop_key(&c));
+    }
+
+    #[test]
+    fn disabled_and_expired_rules_are_left_out() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let rules = [
+            Rule {
+                id: 1,
+                program: Some(chrome()),
+                enabled: false,
+                ..Rule::default()
+            },
+            Rule {
+                id: 2,
+                program: Some(chrome()),
+                lifetime: Lifetime::Until(999),
+                ..Rule::default()
+            },
+        ];
+        assert!(plan(&inputs(&rules, Mode::Normal, &builtins, &dir)).is_empty());
+    }
+
+    #[test]
+    fn weights_follow_precedence() {
+        let block_port = Rule {
+            id: 1,
+            remote_ports: vec![PortRange::one(443)],
+            ..Rule::default()
+        };
+        let allow_chrome_port = Rule {
+            id: 2,
+            action: Action::Allow,
+            program: Some(chrome()),
+            remote_ports: vec![PortRange::one(443)],
+            ..Rule::default()
+        };
+        let allow_chrome = Rule {
+            id: 3,
+            action: Action::Allow,
+            program: Some(chrome()),
+            ..Rule::default()
+        };
+        assert!(rule_weight(&allow_chrome_port) > rule_weight(&block_port));
+        assert!(rule_weight(&block_port) > rule_weight(&allow_chrome));
+        assert!(rule_weight(&allow_chrome) > WEIGHT_LOCKDOWN);
+        assert!(WEIGHT_BLOCK_ALL > rule_weight(&allow_chrome_port));
+        const { assert!(WEIGHT_LOOPBACK > WEIGHT_BLOCK_ALL) };
+        // The most specific possible rule still stays under "Block all".
+        let widest = Rule {
+            program: Some(chrome()),
+            remote: Remote::parse("1.2.3.4").ok(),
+            remote_ports: vec![PortRange::one(1)],
+            local_ports: vec![PortRange::one(1)],
+            protocol: Protocol::Tcp,
+            ..Rule::default()
+        };
+        assert!(rule_weight(&widest) < WEIGHT_BLOCK_ALL);
+    }
+
+    #[test]
+    fn decide_matches_precedence() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let chrome = chrome();
+        let other = PathBuf::from(r"C:\Apps\other.exe");
+        let rules = [
+            Rule {
+                id: 1,
+                remote_ports: vec![PortRange::one(443)],
+                ..Rule::default()
+            },
+            Rule {
+                id: 2,
+                action: Action::Allow,
+                program: Some(chrome.clone()),
+                remote_ports: vec![PortRange::one(443)],
+                ..Rule::default()
+            },
+            Rule {
+                id: 3,
+                remote: Remote::parse("6.6.6.6").ok(),
+                ..Rule::default()
+            },
+            Rule {
+                id: 4,
+                action: Action::Allow,
+                program: Some(other.clone()),
+                ..Rule::default()
+            },
+        ];
+        let normal = inputs(&rules, Mode::Normal, &builtins, &dir);
+        // The narrow allow beats the broad port block.
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "1.1.1.1", 443, 6), false),
+            (Action::Allow, Some(Cause::Rule(2)))
+        );
+        assert_eq!(
+            decide(&normal, &attempt(&other, "1.1.1.1", 443, 6), false),
+            (Action::Block, Some(Cause::Rule(1)))
+        );
+        // Equal specificity: the address block beats the program allow.
+        assert_eq!(
+            decide(&normal, &attempt(&other, "6.6.6.6", 80, 6), false),
+            (Action::Block, Some(Cause::Rule(3)))
+        );
+        // Nothing matches: allowed in normal mode, blocked in lockdown.
+        let unknown = PathBuf::from(r"C:\Apps\new.exe");
+        assert_eq!(
+            decide(&normal, &attempt(&unknown, "1.1.1.1", 80, 6), false),
+            (Action::Allow, None)
+        );
+        let lockdown = inputs(&rules, Mode::Lockdown, &builtins, &dir);
+        assert_eq!(
+            decide(&lockdown, &attempt(&unknown, "1.1.1.1", 80, 6), false),
+            (Action::Block, Some(Cause::Lockdown))
+        );
+        // Loopback is never blocked, not even by "Block all".
+        let mut all = lockdown.clone();
+        all.block_all = true;
+        assert_eq!(
+            decide(&all, &attempt(&unknown, "127.0.0.1", 80, 6), true),
+            (Action::Allow, None)
+        );
+        assert_eq!(
+            decide(&all, &attempt(&chrome, "1.1.1.1", 443, 6), false),
+            (Action::Block, Some(Cause::BlockAll))
+        );
+    }
+
+    #[test]
+    fn lockdown_keeps_windows_working() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let lockdown = inputs(&[], Mode::Lockdown, &builtins, &dir);
+        let svchost = dir.join(r"System32\svchost.exe");
+        let dns = attempt(&svchost, "192.168.1.1", 53, 17);
+        assert_eq!(
+            decide(&lockdown, &dns, false),
+            (Action::Allow, Some(Cause::Builtin(Builtin::Dns)))
+        );
+        let mut dhcp = attempt(&svchost, "255.255.255.255", 67, 17);
+        dhcp.local_port = 68;
+        assert_eq!(
+            decide(&lockdown, &dhcp, false),
+            (Action::Allow, Some(Cause::Builtin(Builtin::Dhcp)))
+        );
+        let system = PathBuf::from(SYSTEM_PROGRAM);
+        assert_eq!(
+            decide(&lockdown, &attempt(&system, "192.168.1.20", 445, 6), false),
+            (Action::Allow, Some(Cause::Builtin(Builtin::FileSharing)))
+        );
+        assert_eq!(
+            decide(&lockdown, &attempt(&system, "8.8.8.8", 445, 6), false),
+            (Action::Block, Some(Cause::Lockdown))
+        );
+        let me = PathBuf::from(r"C:\Tools\wiresight.exe");
+        assert_eq!(
+            decide(&lockdown, &attempt(&me, "8.8.8.8", 443, 6), false),
+            (Action::Allow, Some(Cause::Builtin(Builtin::Wiresight)))
+        );
+        // Windows services over HTTPS are off by default.
+        assert_eq!(
+            decide(&lockdown, &attempt(&svchost, "8.8.8.8", 443, 6), false),
+            (Action::Block, Some(Cause::Lockdown))
+        );
+        // Incoming connections are not touched by lockdown.
+        let mut inbound = attempt(&svchost, "8.8.8.8", 443, 6);
+        inbound.outbound = false;
+        assert_eq!(decide(&lockdown, &inbound, false), (Action::Allow, None));
+
+        let planned = plan(&lockdown);
+        let catch_all: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Lockdown)
+            .collect();
+        assert_eq!(catch_all.len(), 2);
+        assert!(
+            catch_all
+                .iter()
+                .all(|p| p.spec.layer.outbound() && p.spec.conditions.is_empty())
+        );
+        assert!(
+            planned
+                .iter()
+                .all(|p| p.spec.persistence == Persistence::Persistent)
+        );
+    }
+
+    #[test]
+    fn block_all_is_temporary_and_spares_loopback() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let mut all = inputs(&[], Mode::Normal, &builtins, &dir);
+        all.block_all = true;
+        let planned = plan(&all);
+        let blocks: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::BlockAll)
+            .collect();
+        assert_eq!(blocks.len(), 4);
+        assert!(
+            blocks
+                .iter()
+                .all(|p| p.spec.persistence == Persistence::UntilReboot)
+        );
+        let loopback: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Loopback)
+            .collect();
+        assert_eq!(loopback.len(), 4);
+        assert!(
+            loopback
+                .iter()
+                .all(|p| p.spec.weight > blocks[0].spec.weight)
+        );
+    }
+
+    #[test]
+    fn session_rules_use_the_dynamic_session() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let rules = [Rule {
+            id: 9,
+            program: Some(chrome()),
+            lifetime: Lifetime::WhileOpen,
+            ..Rule::default()
+        }];
+        let planned = plan(&inputs(&rules, Mode::Normal, &builtins, &dir));
+        assert!(
+            planned
+                .iter()
+                .filter(|p| p.cause == Cause::Rule(9))
+                .all(|p| p.spec.persistence == Persistence::Session)
+        );
+    }
+}
