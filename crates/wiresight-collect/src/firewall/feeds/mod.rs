@@ -277,7 +277,7 @@ impl Settings {
                 Ok(Remote::Address(a)) => set.push_addr(a),
                 Ok(Remote::Network { addr, prefix }) => set.push_cidr(addr, prefix),
                 Ok(Remote::Range { first, last }) => set.push_range(first, last),
-                Ok(Remote::LocalNetwork | Remote::Internet | Remote::ThisPc) | Err(_) => {}
+                Ok(_) | Err(_) => {}
             }
         }
         set.normalize();

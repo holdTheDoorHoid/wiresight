@@ -311,15 +311,15 @@ pub fn from_snapshot(snapshot: &Snapshot, inputs: &Inputs) -> Vec<Request> {
 
 /// The rules an answer becomes. They last until removed.
 pub fn rules_for(program: &Path, answer: Answer) -> Vec<Rule> {
-    let rule = |action, remote, note: &str| Rule {
+    let rule = |action, remote: Option<Remote>, note: &str| Rule {
         action,
         program: Some(program.to_path_buf()),
-        remote,
         direction: if action == Action::Allow && remote.is_none() {
             Direction::Outbound
         } else {
             Direction::Both
         },
+        remote,
         note: note.to_owned(),
         ..Rule::default()
     };

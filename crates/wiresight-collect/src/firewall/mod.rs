@@ -24,6 +24,7 @@ pub mod feeds;
 pub mod learn;
 pub mod log;
 pub mod netprofile;
+pub mod places;
 pub mod plan;
 pub mod profiles;
 pub mod program;

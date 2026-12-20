@@ -8,6 +8,7 @@ use wiresight_collect::firewall::netprofile::{MAX_PROFILES, NetworkId, Profiles}
 /// The names of the profiles `rule` belongs to, such as "Home, Work".
 pub(super) fn profile_names(profiles: &Profiles, rule: &Rule) -> String {
     rule.profiles
+        .ids()
         .iter()
         .map(|id| profiles.name(*id))
         .collect::<Vec<_>>()
@@ -372,7 +373,7 @@ mod tests {
     fn names_follow_the_rule() {
         let profiles = Profiles::default();
         let rule = Rule {
-            profiles: vec![1, 3],
+            profiles: [1, 3].into_iter().collect(),
             ..Rule::default()
         };
         assert_eq!(profile_names(&profiles, &rule), "Home, Public");

@@ -21,6 +21,65 @@ pub const MAX_NETWORKS: usize = 64;
 /// Longest profile name.
 pub const MAX_NAME: usize = 40;
 
+/// Highest profile ID; IDs of removed profiles are used again.
+pub const MAX_PROFILE_ID: u32 = 63;
+
+/// The profiles a rule belongs to; empty means every profile. Kept small
+/// (one number) because every rule carries one. Saved as a list of IDs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ProfileSet(u64);
+
+impl ProfileSet {
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn contains(self, id: u32) -> bool {
+        (1..=MAX_PROFILE_ID).contains(&id) && self.0 & (1 << id) != 0
+    }
+
+    pub fn insert(&mut self, id: u32) {
+        if (1..=MAX_PROFILE_ID).contains(&id) {
+            self.0 |= 1 << id;
+        }
+    }
+
+    pub fn remove(&mut self, id: u32) {
+        if (1..=MAX_PROFILE_ID).contains(&id) {
+            self.0 &= !(1 << id);
+        }
+    }
+
+    /// The IDs, smallest first.
+    pub fn ids(self) -> Vec<u32> {
+        (1..=MAX_PROFILE_ID)
+            .filter(|id| self.contains(*id))
+            .collect()
+    }
+}
+
+impl FromIterator<u32> for ProfileSet {
+    fn from_iter<I: IntoIterator<Item = u32>>(iter: I) -> Self {
+        let mut set = ProfileSet::default();
+        for id in iter {
+            set.insert(id);
+        }
+        set
+    }
+}
+
+impl Serialize for ProfileSet {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        self.ids().serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for ProfileSet {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(Vec::<u32>::deserialize(d)?.into_iter().collect())
+    }
+}
+
 /// A network, as far as profiles are concerned.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -151,7 +210,8 @@ impl Profiles {
     pub fn repaired(mut self) -> Profiles {
         self.list.truncate(MAX_PROFILES);
         let mut seen = std::collections::HashSet::new();
-        self.list.retain(|p| p.id != 0 && seen.insert(p.id));
+        self.list
+            .retain(|p| (1..=MAX_PROFILE_ID).contains(&p.id) && seen.insert(p.id));
         if self.list.is_empty() {
             self = Profiles::default();
         }
@@ -178,8 +238,8 @@ impl Profiles {
             return None;
         }
         let name = clean_name(name)?;
-        let id = self.next_id.max(1);
-        self.next_id = id + 1;
+        let id = (1..=MAX_PROFILE_ID).find(|id| self.get(*id).is_none())?;
+        self.next_id = self.next_id.max(id + 1);
         self.list.push(Profile {
             id,
             name,

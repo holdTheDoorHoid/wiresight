@@ -17,6 +17,7 @@ use wiresight_win::wfp::{DeviceMap, DropEvent, Engine, FilterSpec, InstalledFilt
 use super::Config;
 use super::log::{BlockLog, Blocked};
 use super::netprofile::{self, NetworkId};
+use super::places::{self, Expansions};
 use super::plan::{self, Builtin, Cause, Inputs, Mode, Planned, is_threat_key};
 use super::ranges::RangeSet;
 use super::reconcile::diff;
@@ -160,6 +161,10 @@ struct Shared {
     networks: Mutex<Vec<NetworkId>>,
     /// Choose the profile for the current network on the next check.
     network_recheck: AtomicBool,
+    /// Countries, host names and the like as address ranges.
+    expansions: Mutex<Option<Arc<Expansions>>>,
+    /// Wakes the thread that works them out.
+    places_wake: Mutex<Option<SyncSender<()>>>,
 }
 
 impl Shared {
@@ -212,6 +217,7 @@ impl Shared {
         let file = lock(&self.file).clone();
         let config = lock(&self.config).clone();
         let threats = lock(&self.threats).clone();
+        let expansions = lock(&self.expansions).clone();
         f(&Inputs {
             rules: &file.rules,
             mode: file.mode,
@@ -224,12 +230,19 @@ impl Shared {
             threats: threats.as_deref(),
             malware_ports: config.block_malware_ports,
             profile: Some(file.profiles.active),
+            expanded: expansions.as_deref(),
         })
     }
 
     /// The filters Windows should have now.
     fn plan(&self) -> Vec<Planned> {
         self.with_inputs(plan::plan)
+    }
+
+    fn wake_places(&self) {
+        if let Some(wake) = lock(&self.places_wake).as_ref() {
+            let _ = wake.try_send(());
+        }
     }
 
     fn threats_known(&self) -> bool {
@@ -329,6 +342,8 @@ impl Firewall {
             on_change: Box::new(on_change),
             networks: Mutex::new(Vec::new()),
             network_recheck: AtomicBool::new(false),
+            expansions: Mutex::new(None),
+            places_wake: Mutex::new(None),
         });
         if file_changed && !hold {
             shared.save_rules();
@@ -345,7 +360,38 @@ impl Firewall {
         thread::Builder::new()
             .name("wiresight-firewall".into())
             .spawn(move || run(thread_shared, rx, thread_tx, hold))?;
+        let (wake, places_rx) = sync_channel(1);
+        *lock(&shared.places_wake) = Some(wake);
+        let places_shared = shared.clone();
+        let places_tx = tx.clone();
+        thread::Builder::new()
+            .name("wiresight-firewall-places".into())
+            .spawn(move || run_places(places_shared, places_rx, places_tx))?;
         Ok(Firewall { shared, tx })
+    }
+
+    /// Have countries, host names and the like worked out again now.
+    pub fn refresh_places(&self) {
+        self.shared.wake_places();
+    }
+
+    /// Why a rule's remote (a country, a host name…) is not in force, if
+    /// it is not.
+    pub fn place_problem(&self, remote: &super::rule::Remote) -> Option<String> {
+        if !remote.needs_expansion() {
+            return None;
+        }
+        match lock(&self.shared.expansions).as_deref() {
+            Some(e) => e.problem(remote),
+            None => Some("Still being worked out.".to_owned()),
+        }
+    }
+
+    /// How many addresses' names the DNS cache had at the last refresh.
+    pub fn dns_names(&self) -> usize {
+        lock(&self.shared.expansions)
+            .as_deref()
+            .map_or(0, |e| e.dns_names)
     }
 
     fn send(&self, msg: Msg) {
@@ -390,6 +436,7 @@ impl Firewall {
         self.shared.unsaved.store(true, Ordering::Relaxed);
         self.shared.revision.fetch_add(1, Ordering::Relaxed);
         self.send(Msg::Changed);
+        self.shared.wake_places();
     }
 
     /// Add a rule; returns its ID.
@@ -620,6 +667,7 @@ impl Drop for Firewall {
     fn drop(&mut self) {
         self.shared.stop.store(true, Ordering::Relaxed);
         self.send(Msg::Wake);
+        self.shared.wake_places();
         if self.shared.unsaved.load(Ordering::Relaxed) {
             self.shared.save_rules();
         }
@@ -1057,6 +1105,60 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
     drop(engine);
 }
 
+/// How often host names are looked for again in the DNS cache.
+const PLACES_EVERY: Duration = Duration::from_secs(60);
+
+/// The thread that turns countries, continents, AS numbers and host names
+/// into address ranges. Location databases are walked again only when the
+/// wanted remotes or the files change; the DNS cache is read every
+/// minute while a host-name rule exists.
+fn run_places(shared: Arc<Shared>, wake: Receiver<()>, tx: SyncSender<Msg>) {
+    let dir = data_dir().map(|d| d.join("intel"));
+    let mut geo_key: Option<(Vec<super::rule::Remote>, places::Sources)> = None;
+    let mut geo: HashMap<super::rule::Remote, places::Expansion> = HashMap::new();
+    loop {
+        if shared.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        let wanted = places::wanted(lock(&shared.file).rules.iter());
+        let mut expansions = Expansions::default();
+        if !wanted.is_empty() {
+            let geo_wanted: Vec<_> = wanted
+                .iter()
+                .filter(|r| !matches!(r, super::rule::Remote::Domain(_)))
+                .cloned()
+                .collect();
+            let sources = places::Sources::find(dir.as_deref());
+            let key = (geo_wanted.clone(), sources.clone());
+            if geo_key.as_ref() != Some(&key) {
+                geo = places::expand_geo(&geo_wanted, &sources);
+                geo_key = Some(key);
+            }
+            expansions.sets.extend(geo.clone());
+            if wanted
+                .iter()
+                .any(|r| matches!(r, super::rule::Remote::Domain(_)))
+            {
+                let names = wiresight_win::names_from_cache();
+                expansions.dns_names = names.len();
+                expansions
+                    .sets
+                    .extend(places::expand_domains(&wanted, &names));
+            }
+        }
+        let changed = lock(&shared.expansions).as_deref() != Some(&expansions);
+        if changed {
+            *lock(&shared.expansions) = Some(Arc::new(expansions));
+            shared.revision.fetch_add(1, Ordering::Relaxed);
+            let _ = tx.try_send(Msg::Threats);
+        }
+        match wake.recv_timeout(PLACES_EVERY) {
+            Ok(()) | Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
 /// Look at the networks this PC is on. When they changed (or `seen` is
 /// `None`, or a check was asked for) and automatic switching is on, put
 /// the profile for them in force. Returns true if the profile changed.
@@ -1182,6 +1284,8 @@ mod tests {
             on_change: Box::new(|| {}),
             networks: Mutex::new(Vec::new()),
             network_recheck: AtomicBool::new(false),
+            expansions: Mutex::new(None),
+            places_wake: Mutex::new(None),
         }
     }
 
@@ -1206,6 +1310,8 @@ mod tests {
             on_change: Box::new(|| {}),
             networks: Mutex::new(Vec::new()),
             network_recheck: AtomicBool::new(false),
+            expansions: Mutex::new(None),
+            places_wake: Mutex::new(None),
         };
         for i in 0..(MAX_EVENTS + 10) {
             shared.push_event(Event::Expired(i));

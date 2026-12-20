@@ -190,7 +190,7 @@ impl Form {
                 .program
                 .as_ref()
                 .map_or(String::new(), |p| p.display().to_string()),
-            address: rule.remote.map_or(String::new(), |r| r.text()),
+            address: rule.remote.as_ref().map_or(String::new(), |r| r.text()),
             port,
             remote_ports: ports_text(&rule.remote_ports),
             local_ports: ports_text(&rule.local_ports),
@@ -210,7 +210,7 @@ impl Form {
             enabled: rule.enabled,
             note: rule.note.clone(),
             origin: rule.origin.clone(),
-            profiles: rule.profiles.clone(),
+            profiles: rule.profiles.ids(),
             error: None,
         }
     }
@@ -264,7 +264,7 @@ impl Form {
             note: self.note.trim().to_owned(),
             created: self.created,
             origin: self.origin.clone(),
-            profiles: self.profiles.clone(),
+            profiles: self.profiles.iter().copied().collect(),
         };
         rule.validate()?;
         Ok(rule)
@@ -1933,7 +1933,11 @@ impl App {
                 body.rows(ROW_HEIGHT + 6.0, rows.len(), |mut row| {
                     let rule = rows[row.index()];
                     let elsewhere = !rule.in_profile(Some(page.file.profiles.active));
-                    let faded = !rule.enabled || elsewhere;
+                    let waiting = rule
+                        .remote
+                        .as_ref()
+                        .and_then(|r| page.firewall.as_ref()?.place_problem(r));
+                    let faded = !rule.enabled || elsewhere || waiting.is_some();
                     let tint = |t: RichText| if faded { t.color(FAINT) } else { t };
                     row.col(|ui| {
                         let mut on = rule.enabled;
@@ -1956,6 +1960,10 @@ impl App {
                             tip.push_str(&format!("\nNote: {}", rule.note));
                         }
                         let mut text = rule.summary();
+                        if let Some(why) = &waiting {
+                            text.push_str(" · not in force yet");
+                            tip.push_str(&format!("\nNot in force: {why}"));
+                        }
                         if matches!(rule.origin, Origin::ProgramSetting(_)) {
                             text.push_str(" · program setting");
                         }
@@ -2768,14 +2776,48 @@ fn form_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, now: u64) {
                 ui.label(widgets::muted("Address"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.address)
-                        .hint_text("1.2.3.4, 10.0.0.0/8, 1.2.3.4-1.2.3.50 or local network")
+                        .hint_text("1.2.3.4, 10.0.0.0/8, local network, country RU, AS13335…")
                         .desired_width(300.0),
                 )
                 .on_hover_text(
-                    "\"local network\" means every private and link-local address: your router, \
-                     printers, NAS and other PCs at home or work, but not the internet.",
+                    "An address (1.2.3.4), a network (10.0.0.0/8) or a range \
+                     (1.2.3.4-1.2.3.50).\n\
+                     \"local network\": your router, printers, NAS and other PCs at home or \
+                     work. \"internet\": everything else. \"this PC\": connections that never \
+                     leave this PC.\n\
+                     \"country RU\", \"continent EU\" or \"AS13335\" (a network owner): from the \
+                     address databases under Settings › Address lookup.\n\
+                     A host name: example.com, .example.com (with its subdomains) or \
+                     *.example.com.",
                 );
                 ui.end_row();
+                if let Ok(remote) = Remote::parse(&form.address)
+                    && remote.needs_expansion()
+                {
+                    ui.label("");
+                    ui.add(
+                        egui::Label::new(widgets::small(match remote {
+                            Remote::Domain(_) => {
+                                "Host names are matched through Windows' DNS cache, refreshed \
+                                 every minute: the rule covers the addresses this PC has looked \
+                                 the name up to. The first connection after a new lookup may get \
+                                 through, and a program that finds addresses another way is not \
+                                 covered."
+                            }
+                            Remote::Asn(_) => {
+                                "Uses the network owner database (Settings › Address lookup). \
+                                 Without it the rule is saved but not in force."
+                            }
+                            _ => {
+                                "Uses the location database (Settings › Address lookup). \
+                                 Without it the rule is saved but not in force. Locations of \
+                                 addresses are estimates."
+                            }
+                        }))
+                        .wrap(),
+                    );
+                    ui.end_row();
+                }
             }
             if form.what == What::Port {
                 ui.label(widgets::muted("Port"));
@@ -2911,6 +2953,7 @@ mod tests {
             threats: None,
             malware_ports: false,
             profile: None,
+            expanded: None,
         };
         let attempt = |ip: &str| Attempt {
             program: Some(program.as_path()),

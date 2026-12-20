@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use wiresight_win::wfp::{AppId, Condition, FilterAction, FilterSpec, Layer, Persistence};
 
+use super::places::Expansions;
 use super::profiles::malware_port_rules;
 use super::ranges::RangeSet;
 use super::rule::{
@@ -234,16 +235,35 @@ pub struct Inputs<'a> {
     /// The firewall profile in force: rules that belong to other profiles
     /// only are left out. `None` considers every rule.
     pub profile: Option<u32>,
+    /// Countries, host names and the like, turned into address ranges.
+    /// Rules about a remote that is not here are not in force.
+    pub expanded: Option<&'a Expansions>,
 }
 
 impl<'a> Inputs<'a> {
-    /// Whether `rule` takes part now: on, not run out, valid and in the
-    /// profile in force.
+    /// Whether `rule` takes part now: on, not run out, valid, in the
+    /// profile in force and, for a country or host name, worked out.
     pub fn in_force(&self, rule: &Rule) -> bool {
         rule.enabled
             && !rule.expired(self.now, self.boot)
             && rule.in_profile(self.profile)
             && rule.validate().is_ok()
+            && rule.remote.as_ref().is_none_or(|r| {
+                !r.needs_expansion() || self.expanded.is_some_and(|e| e.ranges(r).is_some())
+            })
+    }
+
+    /// Whether `rule` applies to `attempt`, with expanded remotes.
+    pub fn matches(&self, rule: &Rule, attempt: &Attempt) -> bool {
+        match &rule.remote {
+            Some(r) if r.needs_expansion() => {
+                rule.matches_except_remote(attempt)
+                    && attempt
+                        .remote
+                        .is_some_and(|ip| self.expanded.is_some_and(|e| e.contains(r, ip)))
+            }
+            _ => rule.matches(attempt),
+        }
     }
 
     /// Inputs with nothing on but `rules`: normal mode, no threat lists, no
@@ -261,6 +281,7 @@ impl<'a> Inputs<'a> {
             threats: None,
             malware_ports: false,
             profile: None,
+            expanded: None,
         }
     }
 }
@@ -353,23 +374,86 @@ fn remote_conditions(remote: &Remote, v6: bool) -> Vec<Condition> {
             })
             .collect(),
         Remote::ThisPc => vec![Condition::Loopback],
+        Remote::Country(_) | Remote::Continent(_) | Remote::Asn(_) | Remote::Domain(_) => {
+            Vec::new()
+        }
     }
 }
 
-/// Filters for one rule: one per layer it touches.
+/// Conditions for an expanded remote (country, host name and so on), in
+/// groups of at most [`THREAT_CHUNK`]: one filter each.
+fn expanded_conditions(set: &RangeSet, v6: bool) -> Vec<Vec<Condition>> {
+    let conditions: Vec<Condition> = if v6 {
+        set.v6_ranges()
+            .iter()
+            .map(|&(a, b)| {
+                if a == b {
+                    Condition::RemoteV6 {
+                        addr: a.into(),
+                        prefix: 128,
+                    }
+                } else {
+                    Condition::RemoteV6Range(a.into(), b.into())
+                }
+            })
+            .collect()
+    } else {
+        set.v4_ranges()
+            .iter()
+            .map(|&(a, b)| {
+                if a == b {
+                    Condition::RemoteV4 {
+                        addr: a.into(),
+                        prefix: 32,
+                    }
+                } else {
+                    Condition::RemoteV4Range(a.into(), b.into())
+                }
+            })
+            .collect()
+    };
+    conditions
+        .chunks(THREAT_CHUNK)
+        .map(<[Condition]>::to_vec)
+        .collect()
+}
+
+/// Filters for one rule: one per layer it touches (and, for an expanded
+/// remote, one per group of address ranges). A rule whose remote needs
+/// expanding and is not ready gives none.
 fn rule_filters(
     rule: &Rule,
     weight: u64,
     persistence: Persistence,
     cause: Cause,
     label: &str,
+    expanded: Option<&Expansions>,
 ) -> Vec<Planned> {
-    let mut layers = Vec::new();
-    let families: &[bool] = match &rule.remote {
-        Some(r) => r.families(),
-        None => &[false, true],
+    let set = match &rule.remote {
+        Some(r) if r.needs_expansion() => match expanded.and_then(|e| e.ranges(r)) {
+            Some(set) => Some(set),
+            None => return Vec::new(),
+        },
+        _ => None,
     };
-    for &v6 in families {
+    let mut layers = Vec::new();
+    let both: &[bool] = &[false, true];
+    let families: Vec<bool> = match (&rule.remote, set) {
+        (_, Some(set)) => both
+            .iter()
+            .copied()
+            .filter(|v6| {
+                if *v6 {
+                    !set.v6_ranges().is_empty()
+                } else {
+                    !set.v4_ranges().is_empty()
+                }
+            })
+            .collect(),
+        (Some(r), None) => r.families().to_vec(),
+        (None, None) => both.to_vec(),
+    };
+    for &v6 in &families {
         if rule.direction.outbound() {
             layers.push(if v6 {
                 Layer::ConnectV6
@@ -406,23 +490,33 @@ fn rule_filters(
         Action::Allow => FilterAction::Permit,
         Action::Block => FilterAction::Block,
     };
-    layers
-        .into_iter()
-        .map(|layer| {
+    let mut out = Vec::new();
+    for layer in layers {
+        let groups = match (&rule.remote, set) {
+            (_, Some(set)) => expanded_conditions(set, layer.v6()),
+            (Some(remote), None) => vec![remote_conditions(remote, layer.v6())],
+            (None, None) => vec![Vec::new()],
+        };
+        let parts = groups.len();
+        for (part, group) in groups.into_iter().enumerate() {
             let mut conditions = conditions.clone();
-            if let Some(remote) = &rule.remote {
-                // The address comes right after the program, as before.
-                let at = usize::from(rule.program.is_some());
-                for (i, c) in remote_conditions(remote, layer.v6())
-                    .into_iter()
-                    .enumerate()
-                {
-                    conditions.insert(at + i, c);
-                }
+            // The address comes right after the program, as before.
+            let at = usize::from(rule.program.is_some());
+            for (i, c) in group.into_iter().enumerate() {
+                conditions.insert(at + i, c);
             }
+            let name = if parts > 1 {
+                format!(
+                    "Wiresight: {} (part {} of {parts})",
+                    rule.summary(),
+                    part + 1
+                )
+            } else {
+                format!("Wiresight: {}", rule.summary())
+            };
             let mut spec = FilterSpec {
                 key: 0,
-                name: format!("Wiresight: {}", rule.summary()),
+                name,
                 description: label.to_owned(),
                 layer,
                 action,
@@ -431,9 +525,10 @@ fn rule_filters(
                 conditions,
             };
             spec.key = key_for(&spec);
-            Planned { spec, cause }
-        })
-        .collect()
+            out.push(Planned { spec, cause });
+        }
+    }
+    out
 }
 
 /// Block filters for threat-list addresses: outgoing and incoming, in
@@ -599,6 +694,7 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
             persistence(rule.lifetime),
             Cause::Rule(rule.id),
             &format!("Rule {}", rule.id),
+            inputs.expanded,
         ));
     }
 
@@ -610,6 +706,7 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
                 Persistence::Persistent,
                 Cause::MalwarePorts,
                 "Malware ports",
+                None,
             ));
         }
     }
@@ -626,6 +723,7 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
                 Persistence::Persistent,
                 Cause::Builtin(builtin),
                 &format!("Lockdown exception: {}", builtin.label()),
+                None,
             ));
         }
         let name = if inputs.mode == Mode::Ask {
@@ -711,7 +809,7 @@ pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Op
         .rules
         .iter()
         .filter(|r| inputs.in_force(r))
-        .filter(|r| r.matches(attempt))
+        .filter(|r| inputs.matches(r, attempt))
         .map(|r| (rule_weight(r), r.action, Cause::Rule(r.id)))
         .collect();
     if inputs.malware_ports {
@@ -782,6 +880,7 @@ mod tests {
             threats: None,
             malware_ports: false,
             profile: None,
+            expanded: None,
         }
     }
 
@@ -894,6 +993,71 @@ mod tests {
     }
 
     #[test]
+    fn expanded_rules_wait_for_their_ranges() {
+        use crate::firewall::places::{Expansion, Expansions};
+        use std::sync::Arc;
+        let builtins = Builtins::default();
+        let dir = windows();
+        let chrome = chrome();
+        let ru = Remote::Country("RU".into());
+        let rules = [Rule {
+            id: 7,
+            remote: Some(ru.clone()),
+            direction: Direction::Both,
+            ..Rule::default()
+        }];
+        let to = attempt(&chrome, "5.8.1.1", 443, 6);
+        // Not worked out yet: kept, but not in force.
+        let waiting = inputs(&rules, Mode::Normal, &builtins, &dir);
+        assert!(plan(&waiting).is_empty());
+        assert_eq!(decide(&waiting, &to, false), (Action::Allow, None));
+        let mut unavailable = Expansions::default();
+        unavailable
+            .sets
+            .insert(ru.clone(), Expansion::Unavailable("no database".into()));
+        let not_downloaded = Inputs {
+            expanded: Some(&unavailable),
+            ..inputs(&rules, Mode::Normal, &builtins, &dir)
+        };
+        assert!(plan(&not_downloaded).is_empty());
+
+        // 600 separate ranges: three filters per layer.
+        let mut set = RangeSet::new();
+        for i in 0..600u32 {
+            set.push_addr(IpAddr::V4((0x0508_0000 + i * 4).into()));
+        }
+        set.push_cidr("2a02:6b8::".parse().unwrap_or(IpAddr::V4(0.into())), 32);
+        set.normalize();
+        let mut ready = Expansions::default();
+        ready
+            .sets
+            .insert(ru.clone(), Expansion::Ready(Arc::new(set)));
+        let normal = Inputs {
+            expanded: Some(&ready),
+            ..inputs(&rules, Mode::Normal, &builtins, &dir)
+        };
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "5.8.0.4", 443, 6), false),
+            (Action::Block, Some(Cause::Rule(7)))
+        );
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "5.8.0.5", 443, 6), false),
+            (Action::Allow, None)
+        );
+        let planned = plan(&normal);
+        let mine: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Rule(7))
+            .collect();
+        let v4 = mine.iter().filter(|p| !p.spec.layer.v6()).count();
+        let v6 = mine.iter().filter(|p| p.spec.layer.v6()).count();
+        assert_eq!((v4, v6), (6, 2));
+        assert!(mine.iter().all(|p| p.spec.conditions.len() <= THREAT_CHUNK));
+        let keys: std::collections::HashSet<_> = mine.iter().map(|p| p.spec.key).collect();
+        assert_eq!(keys.len(), mine.len());
+    }
+
+    #[test]
     fn rules_of_other_profiles_are_left_out() {
         let builtins = Builtins::default();
         let dir = windows();
@@ -902,7 +1066,7 @@ mod tests {
             Rule {
                 id: 1,
                 program: Some(chrome.clone()),
-                profiles: vec![3],
+                profiles: [3].into_iter().collect(),
                 ..Rule::default()
             },
             Rule {

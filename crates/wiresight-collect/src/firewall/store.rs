@@ -277,9 +277,9 @@ impl RuleFile {
         if !self.profiles.remove(id) {
             return false;
         }
-        self.rules.retain(|r| r.profiles.as_slice() != [id]);
+        self.rules.retain(|r| r.profiles.ids() != [id]);
         for rule in &mut self.rules {
-            rule.profiles.retain(|p| *p != id);
+            rule.profiles.remove(id);
         }
         true
     }
@@ -345,14 +345,14 @@ mod tests {
         let travel = file.profiles.add("Travel", Mode::Lockdown).unwrap_or(0);
         let only = file.add(
             Rule {
-                profiles: vec![travel],
+                profiles: [travel].into_iter().collect(),
                 ..rule()
             },
             0,
         );
         let both = file.add(
             Rule {
-                profiles: vec![1, travel],
+                profiles: [1, travel].into_iter().collect(),
                 ..rule()
             },
             0,
@@ -361,7 +361,7 @@ mod tests {
         assert!(!file.remove_profile(1));
         assert!(file.remove_profile(travel));
         assert!(file.rule(only).is_none());
-        assert_eq!(file.rule(both).map(|r| r.profiles.clone()), Some(vec![1]));
+        assert_eq!(file.rule(both).map(|r| r.profiles.ids()), Some(vec![1]));
         assert!(file.rule(all).is_some_and(|r| r.profiles.is_empty()));
     }
 
