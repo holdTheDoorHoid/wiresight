@@ -7,7 +7,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use super::banner::{PortDetail, grab};
+use super::banner::{PortDetail, WebOptions, grab};
 use super::inflight::{self, Connects};
 use super::pool::{JobProgress, Pacer, for_each};
 
@@ -25,6 +25,8 @@ pub struct Tuning {
     pub adaptive: bool,
     /// Read what open ports say about themselves.
     pub banners: bool,
+    /// What to ask web and TLS ports.
+    pub web: WebOptions,
 }
 
 /// Result for one target.
@@ -146,7 +148,11 @@ pub(crate) fn scan(
     if tuning.banners && !pairs.is_empty() && complete {
         progress.phase("Asking open ports what they are", pairs.len() as u64);
         for_each(&pairs, 8, cancel, |&(h, port)| {
-            let detail = grab(SocketAddr::new(targets[h], port), timeouts[h] * 2);
+            let detail = grab(
+                SocketAddr::new(targets[h], port),
+                timeouts[h] * 2,
+                &tuning.web,
+            );
             details
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -197,6 +203,7 @@ mod tests {
             max_timeout: Duration::from_millis(800),
             adaptive: true,
             banners: true,
+            web: WebOptions::default(),
         }
     }
 

@@ -396,7 +396,7 @@ fn announced_section(ui: &mut Ui, d: &Device, serials: SerialDisplay) {
 }
 
 /// A serial number: masked until clicked, unless the setting shows it.
-fn serial_value(ui: &mut Ui, key: &str, value: &str, mode: SerialDisplay) {
+pub(super) fn serial_value(ui: &mut Ui, key: &str, value: &str, mode: SerialDisplay) {
     let id = Id::unique(("serial-shown", key));
     let mut shown = mode == SerialDisplay::Shown || ui.data(|m| m.get_temp(id).unwrap_or(false));
     ui.horizontal(|ui| {
