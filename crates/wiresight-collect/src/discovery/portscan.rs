@@ -2,13 +2,14 @@
 //! at once. It needs no special rights and is the gentlest kind of scan,
 //! but every attempt is still paced and bounded.
 
-use std::net::{IpAddr, SocketAddr, TcpStream};
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::banner::{PortDetail, grab};
-use super::pool::{JobProgress, Pacer, for_each, for_each_index};
+use super::inflight::{self, Connects};
+use super::pool::{JobProgress, Pacer, for_each};
 
 /// How hard to push.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,24 +104,37 @@ pub(crate) fn scan(
         ),
         total as u64,
     );
+    // Many attempts in flight from this thread, none blocking.
     let pacer = Pacer::new(tuning.rate);
-    let found: Mutex<Vec<Vec<u16>>> = Mutex::new(vec![Vec::new(); targets.len()]);
-    for_each_index(total, tuning.workers, cancel, |i| {
-        let host = i % targets.len();
-        let port = ports[i / targets.len()];
-        pacer.wait(cancel);
-        if cancel.load(Ordering::Relaxed) {
-            return;
-        }
-        let addr = SocketAddr::new(targets[host], port);
-        if TcpStream::connect_timeout(&addr, timeouts[host]).is_ok() {
-            found.lock().unwrap_or_else(|e| e.into_inner())[host].push(port);
-            progress.found.fetch_add(1, Ordering::Relaxed);
-        }
-        progress.step();
-    });
+    let mut found: Vec<Vec<u16>> = vec![Vec::new(); targets.len()];
+    let mut connects = Connects {
+        batch: wiresight_win::ConnectBatch::new(tuning.workers),
+        target: |i: usize| {
+            let host = i % targets.len();
+            (
+                SocketAddr::new(targets[host], ports[i / targets.len()]),
+                timeouts[host],
+            )
+        },
+    };
+    inflight::run(
+        &mut connects,
+        total,
+        &pacer,
+        cancel,
+        |_| false,
+        |i, outcome| {
+            if outcome == wiresight_win::ConnectOutcome::Open {
+                found[i % targets.len()].push(ports[i / targets.len()]);
+                progress.found.fetch_add(1, Ordering::Relaxed);
+            }
+            progress.step();
+        },
+    );
     let complete = !cancel.load(Ordering::Relaxed);
-    let found = found.into_inner().unwrap_or_else(|e| e.into_inner());
+    for ports in &mut found {
+        ports.sort_unstable();
+    }
 
     // Ask each open port what it is, a few at a time.
     let pairs: Vec<(usize, u16)> = found

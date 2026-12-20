@@ -3,14 +3,24 @@
 //! measurement, and route tracing (by limiting the TTL).
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{GetLastError, HANDLE};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_IO_PENDING, GetLastError, HANDLE, WAIT_OBJECT_0,
+};
 use windows::Win32::NetworkManagement::IpHelper::{
     ICMP_ECHO_REPLY, ICMPV6_ECHO_REPLY_LH, IP_OPTION_INFORMATION, Icmp6CreateFile,
-    Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho,
+    Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies,
+    IcmpSendEcho, IcmpSendEcho2Ex,
 };
 use windows::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows::Win32::System::IO::IO_STATUS_BLOCK;
+use windows::Win32::System::Threading::{
+    CreateEventW, ResetEvent, WaitForMultipleObjects, WaitForSingleObject,
+};
+use windows::core::PCWSTR;
+
+use crate::Error;
 
 /// How a ping went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -250,9 +260,325 @@ fn ping6(target: Ipv6Addr, options: &PingOptions) -> PingOutcome {
     )
 }
 
+/// Most echo requests one [`PingBatch`] keeps in flight.
+pub const MAX_PINGS_IN_FLIGHT: usize = 1024;
+
+/// A request whose event has not fired this long after its timeout is
+/// reported as timed out; its buffer stays reserved until the event fires.
+const STUCK_GRACE: Duration = Duration::from_secs(5);
+
+/// A manual-reset event, closed when dropped.
+struct Event(HANDLE);
+
+impl Event {
+    fn new() -> Option<Self> {
+        // SAFETY: no security attributes and no name; the handle is
+        // closed by `Drop`.
+        unsafe { CreateEventW(None, true, false, PCWSTR::null()) }
+            .ok()
+            .map(Event)
+    }
+
+    /// Whether the event has fired, waiting at most `ms` milliseconds.
+    fn wait(&self, ms: u32) -> bool {
+        // SAFETY: the handle is a live event owned by `self`.
+        let status = unsafe { WaitForSingleObject(self.0, ms) };
+        status == WAIT_OBJECT_0
+    }
+}
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: the handle came from CreateEventW and is closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// One request slot: an event and the reply buffer the system writes to.
+struct Slot {
+    event: Event,
+    buffer: Box<[u64]>,
+    /// Set while the system may still write to `buffer`.
+    pending: Option<Pending>,
+}
+
+#[derive(Clone, Copy)]
+struct Pending {
+    tag: u64,
+    deadline: Instant,
+    /// Already reported as timed out (the event never fired).
+    reported: bool,
+}
+
+/// Many IPv4 echo requests in flight from one thread, through
+/// `IcmpSendEcho2Ex` with an event per request. No thread blocks per
+/// request: [`PingBatch::send`] returns at once and [`PingBatch::poll`]
+/// collects the answers.
+///
+/// A reply buffer is only reused after its event has fired, so the
+/// system never writes to memory that has been handed back. Dropping the
+/// batch waits for requests still in flight (each ends by its own
+/// timeout); a request that never ends keeps its buffer for ever rather
+/// than freeing memory the system might still write to.
+pub struct PingBatch {
+    handle: IcmpHandle,
+    slots: Vec<Slot>,
+    /// Request data and options, read by the system during each request.
+    data: Box<[u8]>,
+    options: Box<IP_OPTION_INFORMATION>,
+}
+
+impl std::fmt::Debug for PingBatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PingBatch")
+            .field("slots", &self.slots.len())
+            .field("in_flight", &self.in_flight())
+            .finish_non_exhaustive()
+    }
+}
+
+impl PingBatch {
+    /// A batch with room for `capacity` requests at once (1 to
+    /// [`MAX_PINGS_IN_FLIGHT`]). `options.timeout` is not used here; each
+    /// request gives its own.
+    pub fn new(capacity: usize, options: &PingOptions) -> Result<Self, Error> {
+        // SAFETY: no arguments; the handle is closed by `IcmpHandle`.
+        let handle = unsafe { IcmpCreateFile() }
+            .map(IcmpHandle)
+            .map_err(|e| Error::Os(format!("IcmpCreateFile failed ({})", e.code().0)))?;
+        let data: Box<[u8]> = payload(options).into_boxed_slice();
+        // Reply structure, echoed data, an ICMP error message, and the
+        // status block the system keeps at the end for asynchronous calls.
+        let bytes = size_of::<ICMP_ECHO_REPLY>() + data.len() + 64 + size_of::<IO_STATUS_BLOCK>();
+        let mut slots = Vec::new();
+        for _ in 0..capacity.clamp(1, MAX_PINGS_IN_FLIGHT) {
+            let Some(event) = Event::new() else { break };
+            slots.push(Slot {
+                event,
+                buffer: vec![0u64; bytes.div_ceil(8)].into_boxed_slice(),
+                pending: None,
+            });
+        }
+        if slots.is_empty() {
+            return Err(Error::Os("could not create events".into()));
+        }
+        Ok(PingBatch {
+            handle,
+            slots,
+            data,
+            options: Box::new(IP_OPTION_INFORMATION {
+                Ttl: options.ttl.unwrap_or(128),
+                ..Default::default()
+            }),
+        })
+    }
+
+    /// Requests that may be sent now.
+    pub fn free(&self) -> usize {
+        self.slots.iter().filter(|s| s.pending.is_none()).count()
+    }
+
+    /// Requests waiting for an answer (including stuck ones).
+    pub fn in_flight(&self) -> usize {
+        self.slots.len() - self.free()
+    }
+
+    /// Send one echo request to `target` from the interface that owns
+    /// `source` (any when `None`). Returns at once. `Some` is an outcome
+    /// known straight away (the request could not be sent, or finished
+    /// already); otherwise the answer comes from [`PingBatch::poll`] with
+    /// the same `tag`. With no free slot, returns `Some(Failed)`.
+    pub fn send(
+        &mut self,
+        tag: u64,
+        target: Ipv4Addr,
+        source: Option<Ipv4Addr>,
+        timeout: Duration,
+    ) -> Option<PingOutcome> {
+        let Some(index) = self.slots.iter().position(|s| s.pending.is_none()) else {
+            return Some(PingOutcome::Failed(u32::MAX));
+        };
+        let slot = &mut self.slots[index];
+        slot.buffer.fill(0);
+        // SAFETY: the event is live and owned by the slot; no request is
+        // using it (the slot is free).
+        if unsafe { ResetEvent(slot.event.0) }.is_err() {
+            return Some(PingOutcome::Failed(u32::MAX));
+        }
+        let size = (slot.buffer.len() * 8) as u32;
+        // SAFETY: the handle and event are open. `data`, `options` and the
+        // slot's buffer are heap allocations owned by `self` that are not
+        // moved, written or freed while the request is pending: the slot
+        // is marked pending below and only freed again after its event
+        // fires, and `Drop` waits for (or leaks) pending buffers.
+        let count = unsafe {
+            IcmpSendEcho2Ex(
+                self.handle.0,
+                Some(slot.event.0),
+                None,
+                None,
+                source.map_or(0, |s| u32::from_ne_bytes(s.octets())),
+                u32::from_ne_bytes(target.octets()),
+                self.data.as_ptr().cast(),
+                self.data.len() as u16,
+                Some(&*self.options),
+                slot.buffer.as_mut_ptr().cast(),
+                size,
+                timeout_ms(timeout),
+            )
+        };
+        if count != 0 {
+            // Finished during the call.
+            return Some(read_reply(&mut slot.buffer, size, count));
+        }
+        // SAFETY: reads this thread's last error, set by the call above.
+        let status = unsafe { GetLastError() };
+        if status != ERROR_IO_PENDING {
+            return Some(classify(
+                status.0,
+                Duration::ZERO,
+                None,
+                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            ));
+        }
+        slot.pending = Some(Pending {
+            tag,
+            deadline: Instant::now() + timeout + STUCK_GRACE,
+            reported: false,
+        });
+        None
+    }
+
+    /// Wait up to `wait` for answers and return those that came in, by
+    /// tag. Returns at once when nothing is in flight.
+    pub fn poll(&mut self, wait: Duration) -> Vec<(u64, PingOutcome)> {
+        let handles: Vec<HANDLE> = self
+            .slots
+            .iter()
+            .filter(|s| s.pending.is_some_and(|p| !p.reported))
+            .take(64)
+            .map(|s| s.event.0)
+            .collect();
+        if handles.is_empty() {
+            return Vec::new();
+        }
+        // SAFETY: every handle is a live event owned by `self`, and there
+        // are between 1 and 64 of them.
+        let _ = unsafe { WaitForMultipleObjects(&handles, false, timeout_ms(wait)) };
+        let now = Instant::now();
+        let mut out = Vec::new();
+        for slot in &mut self.slots {
+            let Some(pending) = slot.pending else {
+                continue;
+            };
+            if slot.event.wait(0) {
+                slot.pending = None;
+                if !pending.reported {
+                    let size = (slot.buffer.len() * 8) as u32;
+                    out.push((pending.tag, read_reply(&mut slot.buffer, size, 0)));
+                }
+            } else if !pending.reported && now >= pending.deadline {
+                // The system never finished it: report it, but keep the
+                // buffer reserved until the event fires.
+                slot.pending = Some(Pending {
+                    reported: true,
+                    ..pending
+                });
+                out.push((pending.tag, PingOutcome::TimedOut));
+            }
+        }
+        out
+    }
+}
+
+/// Read the reply the system wrote into `buffer`. `count` is the number of
+/// replies when known; zero asks `IcmpParseReplies`.
+fn read_reply(buffer: &mut [u64], size: u32, count: u32) -> PingOutcome {
+    let count = if count == 0 {
+        // SAFETY: the buffer holds a finished reply of `size` bytes.
+        unsafe { IcmpParseReplies(buffer.as_mut_ptr().cast(), size) }
+    } else {
+        count
+    };
+    // SAFETY: the buffer is larger than one ICMP_ECHO_REPLY and 8-byte
+    // aligned; the system wrote the reply (or the status of a failure) at
+    // its start. Read as a copy; the pointers inside are not followed.
+    let reply = unsafe { std::ptr::read_unaligned(buffer.as_ptr().cast::<ICMP_ECHO_REPLY>()) };
+    let status = if count == 0 && reply.Status == IP_SUCCESS {
+        IP_REQ_TIMED_OUT
+    } else {
+        reply.Status
+    };
+    classify(
+        status,
+        Duration::from_millis(u64::from(reply.RoundTripTime)),
+        Some(reply.Options.Ttl),
+        IpAddr::V4(Ipv4Addr::from(reply.Address.to_ne_bytes())),
+    )
+}
+
+impl Drop for PingBatch {
+    fn drop(&mut self) {
+        let mut leaked = false;
+        for slot in std::mem::take(&mut self.slots) {
+            match slot.pending {
+                None => drop(slot),
+                Some(pending) => {
+                    let left = pending.deadline.saturating_duration_since(Instant::now());
+                    if slot.event.wait(timeout_ms(left)) {
+                        drop(slot);
+                    } else {
+                        // Still owned by the system: never free it.
+                        std::mem::forget(slot);
+                        leaked = true;
+                    }
+                }
+            }
+        }
+        if leaked {
+            // A request that never ended may still read these.
+            std::mem::forget(std::mem::take(&mut self.data));
+            std::mem::forget(std::mem::take(&mut self.options));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_pings_loopback_many_at_once() {
+        let mut batch = PingBatch::new(8, &PingOptions::default()).expect("batch");
+        let mut answers = Vec::new();
+        for tag in 0..8u64 {
+            if let Some(outcome) =
+                batch.send(tag, Ipv4Addr::LOCALHOST, None, Duration::from_secs(1))
+            {
+                answers.push((tag, outcome));
+            }
+        }
+        assert!(batch.free() + batch.in_flight() == 8);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while batch.in_flight() > 0 && Instant::now() < deadline {
+            answers.extend(batch.poll(Duration::from_millis(100)));
+        }
+        assert_eq!(answers.len(), 8, "{answers:?}");
+        for (_, outcome) in &answers {
+            assert!(
+                matches!(outcome, PingOutcome::Reply { from, .. } if *from == IpAddr::V4(Ipv4Addr::LOCALHOST)),
+                "{outcome:?}"
+            );
+        }
+        assert_eq!(batch.free(), 8);
+        // Slots are reused.
+        assert!(
+            batch
+                .send(99, Ipv4Addr::LOCALHOST, None, Duration::from_secs(1))
+                .is_none()
+                || batch.free() == 8
+        );
+    }
 
     #[test]
     fn pings_loopback() {

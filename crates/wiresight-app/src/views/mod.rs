@@ -15,6 +15,7 @@ pub mod popups;
 pub mod processes;
 pub mod remote;
 pub mod reports;
+pub mod scan_engine;
 pub mod settings;
 pub mod shell;
 pub mod system;

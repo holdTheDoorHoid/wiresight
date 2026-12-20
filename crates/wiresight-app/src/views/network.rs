@@ -1902,12 +1902,6 @@ impl App {
             ui.radio_value(&mut config.intensity, intensity, intensity.label());
         }
         if config.intensity == Intensity::Custom {
-            field(ui, "Attempts at once", |ui| {
-                ui.add(egui::DragValue::new(&mut config.workers).range(1..=512));
-            });
-            field(ui, "Attempts per second", |ui| {
-                ui.add(egui::DragValue::new(&mut config.rate_per_sec).range(5..=5000));
-            });
             field(ui, "Shortest wait", |ui| {
                 ui.add(
                     egui::DragValue::new(&mut config.min_timeout_ms)
@@ -1935,6 +1929,7 @@ impl App {
             &mut config.adaptive_timeout,
             "Wait longer for slow devices (measured with ping)",
         );
+        super::scan_engine::settings(ui, config);
 
         sub(ui, "Port scans");
         field(ui, "Ports to try", |ui| {

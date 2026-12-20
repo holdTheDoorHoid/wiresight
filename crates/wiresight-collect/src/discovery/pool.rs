@@ -98,6 +98,9 @@ impl JobProgress {
     }
 }
 
+/// Missed slots [`Pacer::try_take`] may catch up on at once.
+pub(crate) const BURST: Duration = Duration::from_millis(32);
+
 /// Spaces events out to at most a given rate, across threads.
 #[derive(Debug)]
 pub(crate) struct Pacer {
@@ -110,6 +113,26 @@ impl Pacer {
         Pacer {
             interval: Duration::from_secs(1) / per_second.max(1),
             next: Mutex::new(Instant::now()),
+        }
+    }
+
+    /// Take the next slot if it is due now; otherwise say how long until
+    /// it is. Never blocks.
+    ///
+    /// Slots missed in the last [`BURST`] may be taken at once, so a loop
+    /// woken only every timer tick (about 16 ms on Windows) still reaches
+    /// the full rate; over any longer stretch the rate is never exceeded
+    /// by more than one burst.
+    pub fn try_take(&self) -> Result<(), Duration> {
+        let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let floor = now.checked_sub(BURST).unwrap_or(now);
+        let slot = (*next).max(floor);
+        if slot <= now {
+            *next = slot + self.interval;
+            Ok(())
+        } else {
+            Err(slot - now)
         }
     }
 

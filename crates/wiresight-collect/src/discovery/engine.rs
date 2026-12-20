@@ -14,6 +14,7 @@ use super::classify::{Guess, classify};
 use super::net::{IpNet, Mac, check_target, is_private_scope};
 use super::oui::{self, OuiDb, OuiSource};
 use super::pool::{JobProgress, Pacer, for_each};
+use super::schedule::{self, Cadence, NetworkWatch, Priority, RoundKind};
 use super::services::PortPreset;
 use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
@@ -495,7 +496,14 @@ struct Worker {
     generation: u64,
     /// When an automatic registry download was last started.
     oui_attempt: Option<Instant>,
+    /// Quick rescans between full sweeps.
+    cadence: Cadence,
+    /// Notices when this PC joins a different network.
+    watch: NetworkWatch,
 }
+
+/// How often to check whether this PC joined a different network.
+const NETWORK_CHECK: Duration = Duration::from_secs(10);
 
 impl Worker {
     fn new(config: Config, data_dir: Option<PathBuf>, shared: Arc<Shared>) -> Self {
@@ -515,7 +523,21 @@ impl Worker {
             error: None,
             generation: 0,
             oui_attempt: None,
+            cadence: Cadence::default(),
+            watch: NetworkWatch::default(),
         }
+    }
+
+    /// Re-read the adapters; true when this PC has settled on a different
+    /// network and a rescan is wanted.
+    fn joined_new_network(&mut self) -> bool {
+        let networks = read_networks(&self.config);
+        let joined = self.watch.observe(schedule::fingerprint(&networks));
+        if networks != self.networks {
+            self.networks = networks;
+            self.publish();
+        }
+        joined && self.config.engine.rescan_on_network_change && self.config.auto != AutoMode::Off
     }
 
     /// Start an automatic registry download when one is due: turned on,
@@ -603,9 +625,11 @@ impl Worker {
     fn run(mut self, rx: mpsc::Receiver<Command>) {
         self.reload_oui();
         self.networks = read_networks(&self.config);
+        self.watch.observe(schedule::fingerprint(&self.networks));
         self.store.prune(now(), self.config.history_days);
         self.publish();
         let mut next_auto = Instant::now();
+        let mut next_check = Instant::now() + NETWORK_CHECK;
         loop {
             if self.shared.oui_reload.swap(false, Ordering::SeqCst) {
                 self.reload_oui();
@@ -620,6 +644,9 @@ impl Worker {
             if self.shared.oui_busy.load(Ordering::Relaxed) {
                 // Pick up the finished download soon.
                 wait = wait.min(Duration::from_secs(1));
+            }
+            if self.config.engine.rescan_on_network_change {
+                wait = wait.min(next_check.saturating_duration_since(Instant::now()));
             }
             match rx.recv_timeout(wait) {
                 Ok(command) => {
@@ -641,13 +668,22 @@ impl Worker {
                     self.handle(command, &mut next_auto);
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    if self.config.engine.rescan_on_network_change && Instant::now() >= next_check {
+                        next_check = Instant::now() + NETWORK_CHECK;
+                        if self.joined_new_network() {
+                            self.shared.cancel.store(false, Ordering::Relaxed);
+                            self.discover(self.config.auto == AutoMode::Active, false);
+                            next_auto = Instant::now() + self.config.interval();
+                            continue;
+                        }
+                    }
                     if Instant::now() < next_auto {
                         // Woken early to check on a download.
                         continue;
                     }
                     if self.config.auto != AutoMode::Off {
                         self.shared.cancel.store(false, Ordering::Relaxed);
-                        self.discover(self.config.auto == AutoMode::Active);
+                        self.discover(self.config.auto == AutoMode::Active, false);
                     }
                     next_auto = Instant::now() + self.config.interval();
                 }
@@ -680,7 +716,7 @@ impl Worker {
                 self.publish();
             }
             Command::Discover { active } => {
-                self.discover(active);
+                self.discover(active, true);
                 *next_auto = Instant::now() + self.config.interval();
             }
             Command::ScanPorts {
@@ -726,15 +762,18 @@ impl Worker {
     }
 
     /// One discovery round: the neighbour table always; with `active`, a
-    /// sweep and name queries too.
-    fn discover(&mut self, active: bool) {
-        let job = self.begin(if active {
-            "Scanning the network"
-        } else {
-            "Reading the neighbour table"
+    /// sweep and name queries too. `manual`: the user asked for it, so it
+    /// is never a quick rescan.
+    fn discover(&mut self, active: bool, manual: bool) {
+        self.networks = read_networks(&self.config);
+        let network = schedule::fingerprint(&self.networks);
+        let kind = self.cadence.plan(&self.config.engine, manual, &network);
+        let job = self.begin(match (active, kind) {
+            (false, _) => "Reading the neighbour table",
+            (true, RoundKind::Full) => "Scanning the network",
+            (true, RoundKind::Quick) => "Quick rescan of known devices",
         });
         job.phase("Reading network adapters", 0);
-        self.networks = read_networks(&self.config);
         let included: Vec<LocalNetwork> = self
             .networks
             .iter()
@@ -766,7 +805,17 @@ impl Worker {
             }
         }
         let cancel = &self.shared.cancel;
-        round.observations.extend(neighbours(&included, &attached));
+        let known = neighbours(&included, &attached);
+        let priority = Priority::new(
+            round.gateways.iter().copied(),
+            known.iter().map(|o| o.ip),
+            self.store
+                .devices
+                .iter()
+                .filter(|d| !d.this_pc)
+                .filter_map(|d| d.ip.map(|ip| (ip, d.last_seen))),
+        );
+        round.observations.extend(known);
 
         if active && !cancel.load(Ordering::Relaxed) {
             let tuning = self.config.tuning();
@@ -798,13 +847,21 @@ impl Worker {
                     }
                 }
             }
+            if kind == RoundKind::Quick {
+                targets = schedule::quick_targets(targets, &priority);
+            }
+            if self.config.engine.smart_order {
+                schedule::order(&mut targets, &priority);
+            }
             let options = SweepOptions {
                 ping: self.config.ping,
                 arp: self.config.arp,
                 tcp: self.config.tcp_probe,
-                workers: tuning.workers,
+                in_flight: tuning.workers,
                 rate: tuning.rate,
                 timeout: tuning.min_timeout.max(Duration::from_millis(300)),
+                neighbour_table: self.config.engine.use_neighbour_table,
+                second_pass: self.config.engine.second_pass_timeout(),
             };
             round
                 .observations
@@ -845,6 +902,10 @@ impl Worker {
             }
         }
 
+        if active {
+            let done = !self.shared.cancel.load(Ordering::Relaxed);
+            self.cadence.record(kind, &network, done);
+        }
         let finished = now();
         let oui = &self.oui;
         let events = self.store.apply_round(finished, &round, |m| oui.lookup(m));
@@ -1195,11 +1256,30 @@ mod tests {
             || {},
         )
         .expect("spawn");
+        let start = Instant::now();
         discovery.scan_network();
-        std::thread::sleep(Duration::from_secs(5));
-        while discovery.progress().is_some() || discovery.queued() > 0 {
-            std::thread::sleep(Duration::from_millis(200));
+        // Time the sweep (until names are asked for) and the whole round.
+        let mut sweep_done = None;
+        let mut last_phase = String::new();
+        loop {
+            match discovery.progress() {
+                Some(p) => {
+                    if p.phase != last_phase {
+                        println!("{:>6} ms  {}", start.elapsed().as_millis(), p.phase);
+                        last_phase = p.phase.clone();
+                    }
+                    if sweep_done.is_none() && p.phase.contains("names") {
+                        sweep_done = Some(start.elapsed());
+                    }
+                }
+                None if start.elapsed() > Duration::from_secs(2) && discovery.queued() == 0 => {
+                    break;
+                }
+                None => {}
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
+        println!("sweep {:?}, whole round {:?}", sweep_done, start.elapsed());
         for d in &discovery.view().devices {
             println!(
                 "{:?} {:?} {:?} {}",

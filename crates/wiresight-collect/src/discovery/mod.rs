@@ -15,12 +15,14 @@ pub mod audit;
 pub mod banner;
 pub mod classify;
 mod engine;
+mod inflight;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
 pub mod oui;
 mod pool;
 pub mod portscan;
+mod schedule;
 pub mod services;
 pub mod ssdp;
 pub mod store;
@@ -36,6 +38,7 @@ pub use engine::{DeviceView, Discovery, LocalNetwork, NetworkView, ProgressView}
 pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targets};
 pub use oui::OuiSource;
 pub use portscan::Tuning;
+pub use schedule::ScanEngine;
 pub use services::{PortPreset, parse_ports};
 pub use store::{Device, Event, EventKind, Session, Source};
 
@@ -136,6 +139,9 @@ pub struct Config {
     /// has downloaded the registry themselves.
     pub oui_auto_update: bool,
     pub oui_update_days: u32,
+    /// Probe order, second looks, quick rescans and rescans on a new
+    /// network.
+    pub engine: ScanEngine,
 }
 
 impl Default for Config {
@@ -169,6 +175,7 @@ impl Default for Config {
             notify_new_ports: true,
             oui_auto_update: false,
             oui_update_days: 30,
+            engine: ScanEngine::default(),
         }
     }
 }
