@@ -2,11 +2,13 @@
 //! simple to read and as detailed as needed.
 //!
 //! Learning mode and application profiles live in `firewall/learning.rs`,
-//! threat lists in `firewall/threats.rs`.
+//! threat lists in `firewall/threats.rs`, CrowdSec (engine link,
+//! auto-block decisions, reputation, blocklists) in `firewall/crowdsec.rs`.
 
 mod ask;
 mod bulk;
 mod cleanup;
+mod crowdsec;
 mod learning;
 mod networks;
 mod program;
@@ -294,6 +296,7 @@ enum Tab {
     Temporary,
     Learned,
     ThreatLists,
+    Decisions,
     Ranking,
 }
 
@@ -441,6 +444,8 @@ pub(crate) struct Page {
     bulk_length: Length,
     /// Export and import.
     transfer: transfer::State,
+    /// CrowdSec: engine link, auto-block and reputation lookups.
+    pub(crate) crowdsec: crowdsec::State,
 }
 
 impl Page {
@@ -506,9 +511,19 @@ impl Page {
             selected_blocked: Vec::new(),
             bulk_length: Length::Always,
             transfer: Default::default(),
+            crowdsec: crowdsec::State::new(ctx, &prefs.firewall.crowdsec),
         };
         page.refresh();
         page
+    }
+
+    /// The screenshot tour: show the tab a step is named after.
+    pub(crate) fn tour_step(&mut self, name: &str) {
+        self.tab = match name {
+            "firewall-threats" => Tab::ThreatLists,
+            "firewall-decisions" => Tab::Decisions,
+            _ => Tab::Rules,
+        };
     }
 
     /// Lookups over the threat lists that are on, for other pages.
@@ -1176,6 +1191,8 @@ impl App {
         let events = fw.take_events();
         page.refresh();
         page.refresh_feeds();
+        let fresh = self.snapshot.taken_at != self.firewall_page.seen_snapshot && !self.touring();
+        self.crowdsec_tick(fresh);
         self.firewall_ask_tick(ctx, &events);
         let page = &mut self.firewall_page;
         if let Some(Event::LearningEnded { since, .. }) = events
@@ -1510,7 +1527,12 @@ impl App {
                 self.firewall_networks(ui);
                 self.firewall_learning_card(ui);
                 ui.add_space(12.0);
-                let lists_on = threats::lists_on(&self.prefs.firewall.threat_lists);
+                let tour_tab = matches!(
+                    self.tour_name(),
+                    Some("firewall-threats" | "firewall-decisions")
+                );
+                let lists_on = threats::lists_on(&self.prefs.firewall.threat_lists)
+                    + usize::from(self.prefs.firewall.crowdsec.lapi.on);
                 let page = &mut self.firewall_page;
                 let temporary = page
                     .file
@@ -1524,6 +1546,10 @@ impl App {
                     .iter()
                     .filter(|r| r.origin != Origin::User)
                     .count();
+                let decisions = page.crowdsec.active_decisions(App::wall_clock());
+                if tour_tab {
+                    ui.scroll_to_cursor(Some(Align::TOP));
+                }
                 ui.horizontal(|ui| {
                     ui.selectable_value(
                         &mut page.tab,
@@ -1550,6 +1576,12 @@ impl App {
                         Tab::ThreatLists,
                         format!("Threat lists ({lists_on} on)"),
                     );
+                    ui.selectable_value(
+                        &mut page.tab,
+                        Tab::Decisions,
+                        format!("Decisions ({decisions})"),
+                    )
+                    .on_hover_text("Auto-block and the CrowdSec engine link");
                     ui.selectable_value(&mut page.tab, Tab::Ranking, "How rules are ranked");
                 });
                 ui.add_space(8.0);
@@ -1559,6 +1591,7 @@ impl App {
                     Tab::Temporary => self.firewall_temporary(ui),
                     Tab::Learned => self.firewall_learned(ui),
                     Tab::ThreatLists => self.firewall_threats(ui),
+                    Tab::Decisions => self.firewall_decisions(ui),
                     Tab::Ranking => self.firewall_ranking(ui),
                 }
             });
@@ -2843,7 +2876,10 @@ impl App {
         self.firewall_ask_settings(ui);
         self.firewall_cleanup_settings(ui);
         self.firewall_transfer_settings(ui);
+        self.crowdsec_settings(ui);
         ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
         ui.label(widgets::strong("Emergency stop"));
         if ui
             .button(RichText::new("Remove all Wiresight rules from Windows").color(BLOCK))

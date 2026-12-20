@@ -108,7 +108,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 19] = [
+const TOUR: [(&str, View, Option<Section>); 23] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -117,6 +117,8 @@ const TOUR: [(&str, View, Option<Section>); 19] = [
     ("processes", View::Processes, None),
     ("processes-system", View::Processes, None),
     ("firewall", View::Firewall, None),
+    ("firewall-threats", View::Firewall, None),
+    ("firewall-decisions", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
     ("reports", View::Reports, None),
@@ -125,6 +127,12 @@ const TOUR: [(&str, View, Option<Section>); 19] = [
     ("settings-dataplan", View::Settings, Some(Section::DataPlan)),
     ("settings-alerts", View::Settings, Some(Section::Alerts)),
     ("settings-firewall", View::Settings, Some(Section::Firewall)),
+    ("settings-crowdsec", View::Settings, Some(Section::Firewall)),
+    (
+        "settings-crowdsec-more",
+        View::Settings,
+        Some(Section::Firewall),
+    ),
     ("settings-network", View::Settings, Some(Section::Network)),
     ("settings-internet", View::Settings, Some(Section::Internet)),
     ("settings-lookup", View::Settings, Some(Section::RemoteInfo)),
@@ -238,6 +246,12 @@ impl App {
     /// Running the screenshot tour on sample data.
     pub(crate) fn touring(&self) -> bool {
         self.tour.is_some()
+    }
+
+    /// The screenshot tour's current page, while touring.
+    pub(crate) fn tour_name(&self) -> Option<&'static str> {
+        let tour = self.tour.as_ref()?;
+        TOUR.get(tour.step).map(|(name, _, _)| *name)
     }
 
     /// Seconds since the app started; the time axis of the traffic chart.
@@ -434,6 +448,7 @@ impl App {
                 })
                 .flatten();
             crate::views::system::tour_step(ctx, name, &mut self.selected);
+            self.firewall_page.tour_step(name);
             self.history_page.tab = if name == "connections-map" {
                 crate::views::history::ConnTab::Map
             } else {

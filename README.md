@@ -155,6 +155,18 @@ cloud service behind it.
     lists) can be blocked by the firewall. *Your own list* works the same
     way from a text file on this PC: addresses, networks, host names,
     countries and AS numbers, with `#` comments; nothing is downloaded.
+  - *CrowdSec* (Settings › Firewall › CrowdSec, every part off by default):
+    a link to the CrowdSec Security Engine on this PC, so Wiresight blocks
+    what it bans (a "bouncer" polling its local API with a key from
+    `cscli bouncers add wiresight`, loopback only unless you confirm another
+    host); a built-in auto-block that uses leaky buckets over your own
+    incoming connections to catch floods, port scans and repeated logins to
+    Remote Desktop, SMB, SSH and similar, with an allowlist, alert-only by
+    default or blocking for 15 minutes to 7 days, and a *Decisions* tab
+    with an Unblock button; CrowdSec CTI reputation lookups in an address's
+    details with your own key, counted against the monthly allowance (120
+    on the free Community key) and cached; and a CrowdSec console blocklist
+    integration used as a threat list.
 - **Network** – the devices on your local network: address, name (from
   mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
   the kind of device, and when it was first and last seen. Port scans of
@@ -211,9 +223,16 @@ works and the app offers to restart as administrator.
     `cinsscore.com`, `lists.blocklist.de`, `raw.githubusercontent.com`),
     no more often than the publisher allows. Your connections are checked
     against the saved copy on this PC and never sent anywhere.
+  - CrowdSec: the engine link sends its key only to the engine's local API
+    on this PC (`127.0.0.1:8080` by default); reputation lookups send one
+    address and your CTI key to `cti.api.crowdsec.net` when you press the
+    button (automatic lookups of incoming addresses are a separate opt-in);
+    the blocklist integration sends its username and password to the
+    console's integration address. The built-in auto-block sends nothing.
 - Host names come from this PC's own DNS cache and send nothing. Reverse DNS
   lookups, which do send a query per address, are an opt-in setting.
-- The API key is kept in the Windows Credential Manager, not in a file.
+- API keys (VirusTotal, CrowdSec) and the CrowdSec blocklist login are kept
+  in the Windows Credential Manager, not in a file.
 - Settings, firewall rules, alert history, device history, internet test
   results, usage history and saved VirusTotal answers are files in
   `%LOCALAPPDATA%\Wiresight`. History is kept for 7 days by default

@@ -204,6 +204,12 @@ pub fn feed(id: &str) -> Option<&'static Feed> {
     if id == custom::CUSTOM.id {
         return Some(&custom::CUSTOM);
     }
+    if id == crate::crowdsec::LAPI.id {
+        return Some(&crate::crowdsec::LAPI);
+    }
+    if id == crate::crowdsec::BLOCKLIST.id {
+        return Some(&crate::crowdsec::BLOCKLIST);
+    }
     FEEDS.iter().find(|f| f.id == id)
 }
 
@@ -250,6 +256,10 @@ pub struct Settings {
     /// Your own list's file; its choices are under [`custom::CUSTOM`]'s ID.
     /// Empty means the default under Documents.
     pub custom_path: String,
+    /// A CrowdSec console blocklist integration's address; its choices
+    /// are under [`crate::crowdsec::BLOCKLIST`]'s ID and its login is in
+    /// the Credential Manager.
+    pub crowdsec_url: String,
 }
 
 impl Settings {
@@ -257,6 +267,8 @@ impl Settings {
         self.lists.get(feed.id).copied().unwrap_or(FeedChoice {
             // Name lists are mostly ads: mark only, unless asked.
             alert: feed.format == Format::Addresses,
+            // The local engine link exists to block what the engine bans.
+            block: feed.id == crate::crowdsec::LAPI.id,
             ..FeedChoice::default()
         })
     }

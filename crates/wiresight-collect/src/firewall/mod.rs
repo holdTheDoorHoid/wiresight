@@ -110,6 +110,8 @@ pub struct Config {
     pub block_malware_ports: bool,
     /// Threat lists: which are on, alert or block, and exceptions.
     pub threat_lists: feeds::Settings,
+    /// CrowdSec: local engine link, auto-block and reputation lookups.
+    pub crowdsec: crate::crowdsec::Settings,
     /// Report changes to the Windows hosts file.
     pub watch_hosts: bool,
     /// Put the rules file back if another program changes it.
@@ -141,6 +143,7 @@ impl Default for Config {
             lockdown_allow: Builtins::default(),
             block_malware_ports: false,
             threat_lists: feeds::Settings::default(),
+            crowdsec: crate::crowdsec::Settings::default(),
             watch_hosts: true,
             guard_rules_file: true,
             learn_minutes: 60,

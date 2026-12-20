@@ -127,12 +127,36 @@ commit, what you did, and what happened.
 - Tamper checks run only while Wiresight runs, and a program running as
   administrator can defeat them. Learning mode allows whatever goes online
   while it runs, including malware already on the PC.
+- **CrowdSec parts are opt-in and their replies hostile.** The engine
+  link only talks to a loopback address unless the user ticks a
+  confirmation for another host (with a warning when that is plain
+  HTTP), never uses a proxy for this PC, follows no redirects, reads at
+  most 32 MB per reply, keeps at most 200,000 decisions and applies at most
+  20,000 ranges, and only ban decisions for IP and range scopes (country
+  and other scopes are ignored). Engine decisions go through the threat-list
+  path, so private space and exceptions are still subtracted. CTI lookups
+  go only to `https://cti.api.crowdsec.net/v2/smoke/<ip>` for public
+  addresses, with redirects off, a 512 KB reply cap, every field optional
+  and length capped, at most 10 requests a minute, and a monthly count kept
+  on this PC that stops at the limit. The blocklist integration must be an
+  HTTPS address without a login in it; the login is sent as HTTP basic
+  authentication only to that address, and the list is read with the
+  threat-list caps. Keys and the login live in the Credential Manager.
+  Auto-block decisions are made on this PC only; local network addresses
+  are never acted on by default, blocks are timed rules (15 minutes to 7
+  days, at most 300 standing at once) and alert-only is the default.
 - *Pause firewall* and its state are kept in the rules file; while paused,
   nothing is blocked by Wiresight, including threat lists, until resumed.
 - Ask to connect only asks while Wiresight runs; while it is closed, new
   programs simply stay blocked. Host-name rules cover only addresses the
   Windows DNS cache has seen, so a program that resolves names itself can
   reach a host-name-blocked site at an address the cache never held.
+- Auto-block sees incoming connections only as often as Wiresight samples
+  them (and blocked attempts only when the firewall log is on), so very
+  short connections between samples are missed; it is a tripwire, not an
+  intrusion prevention system. An attacker able to spoof source addresses
+  could get a harmless address blocked for a while, which is why alert-only
+  is the default and the local network is excluded.
 - Threat lists are only as good as their publishers. A wrong or compromised
   list can block or flag harmless addresses (never private ones).
 - Release binaries are not code-signed yet, so Windows SmartScreen will warn
