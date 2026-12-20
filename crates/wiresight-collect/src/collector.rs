@@ -631,6 +631,8 @@ impl State {
             delta.up += up;
         }
         if measuring {
+            let config = lock(&shared.config).clone();
+            deltas.retain(|_, d| config.records(&d.name, d.exe.as_deref()));
             let mut usage = lock(&shared.usage);
             usage.record(unix, deltas.into_values());
             if self.last_save.elapsed() >= SAVE_EVERY {
