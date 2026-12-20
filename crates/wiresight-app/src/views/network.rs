@@ -23,6 +23,9 @@ use crate::theme::{self, FAINT, MUTED, SURFACE, icon};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
 use wiresight_collect::alerting::{External, ExternalKind};
+use wiresight_collect::discovery::Session;
+use wiresight_collect::monitors::devices::DeviceNow;
+use wiresight_collect::quality::time::{self as qtime, WEEKDAYS};
 
 /// The parts of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +96,7 @@ impl TableColumn for DevCol {
             DevCol::Vendor => "Manufacturer, from the hardware address",
             DevCol::Mac => "Hardware (MAC) address",
             DevCol::Kind => "What the device probably is, and how sure that guess is",
-            DevCol::State => "Seen in the latest scans",
+            DevCol::State => "Online now (and for how long), or when it was last seen",
             DevCol::FirstSeen => "When Wiresight first saw it",
             DevCol::LastSeen => "When Wiresight last saw it",
             DevCol::Ports => "Ports that answered the latest port scan",
@@ -108,7 +111,7 @@ impl TableColumn for DevCol {
             DevCol::Vendor => 140.0,
             DevCol::Mac => 140.0,
             DevCol::Kind => 170.0,
-            DevCol::State => 70.0,
+            DevCol::State => 170.0,
             DevCol::FirstSeen | DevCol::LastSeen => 96.0,
             DevCol::Ports => 90.0,
         }
@@ -145,6 +148,12 @@ pub(crate) struct Page {
     /// Id of the newest event already announced.
     announced: Option<u64>,
     anomalies_only: bool,
+    /// Days shown by the "Seen online" strip: 1 or 7.
+    presence_days: u64,
+    /// The Changes tab shows only this device's changes.
+    changes_device: Option<String>,
+    /// The Changes tab also lists devices coming online and going offline.
+    comings_and_goings: bool,
 }
 
 impl Page {
@@ -172,6 +181,9 @@ impl Page {
             rename: None,
             announced: None,
             anomalies_only: false,
+            presence_days: 1,
+            changes_device: None,
+            comings_and_goings: false,
         }
     }
 }
@@ -183,6 +195,66 @@ fn ago(now: u64, at: u64) -> String {
         "just now".into()
     } else {
         format!("{} ago", format::age(now - at))
+    }
+}
+
+/// "08:12" in local time, with the day in front when it is not today:
+/// "Mon 14 Dec 08:12".
+fn clock(at: u64, now: u64) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let local = qtime::local(at, qtime::offset_at(at));
+    let today = qtime::local(now, qtime::offset_at(now));
+    let time = format!("{:02}:{:02}", local.hour, local.minute);
+    if local.day_number == today.day_number {
+        time
+    } else if local.day_number + 1 == today.day_number {
+        format!("yesterday {time}")
+    } else {
+        format!(
+            "{} {} {} {time}",
+            WEEKDAYS[usize::from(local.weekday) % 7],
+            local.day,
+            MONTHS[(local.month as usize + 11) % 12]
+        )
+    }
+}
+
+/// "3 h 28 min", or "under a minute".
+fn span_text(seconds: u64) -> String {
+    if seconds < 60 {
+        "under a minute".into()
+    } else {
+        format::age(seconds)
+    }
+}
+
+/// One online session as a sentence: "Online 08:12–11:40, 3 h 28 min".
+fn session_text(session: &Session, now: u64, ongoing: bool) -> String {
+    if ongoing {
+        format!(
+            "Online since {}, {} so far",
+            clock(session.start, now),
+            span_text(now.saturating_sub(session.start))
+        )
+    } else if session.seconds() < 60 {
+        format!("Seen at {}", clock(session.start, now))
+    } else {
+        let end = clock(session.end, now);
+        // Leave the day off the end when it is the start's day.
+        let same_day = qtime::local(session.start, qtime::offset_at(session.start)).day_number
+            == qtime::local(session.end, qtime::offset_at(session.end)).day_number;
+        let end = if same_day {
+            end.rsplit(' ').next().unwrap_or(&end).to_owned()
+        } else {
+            end
+        };
+        format!(
+            "Online {}–{end}, {}",
+            clock(session.start, now),
+            span_text(session.seconds())
+        )
     }
 }
 
@@ -231,7 +303,8 @@ fn vendor_text(view: &DeviceView) -> RichText {
 fn compare(a: &DeviceView, b: &DeviceView, col: DevCol) -> Ordering {
     let (x, y) = (&a.device, &b.device);
     match col {
-        DevCol::Status | DevCol::State => a.online.cmp(&b.online),
+        DevCol::Status => a.online.cmp(&b.online),
+        DevCol::State => (a.online, x.last_seen).cmp(&(b.online, y.last_seen)),
         DevCol::Ip => x.ip.cmp(&y.ip),
         DevCol::Name => text_cmp(&device_name(a), &device_name(b)),
         DevCol::Vendor => text_cmp(
@@ -299,13 +372,15 @@ fn cell_text(view: &DeviceView, col: DevCol, now: u64) -> RichText {
             None => dash(),
         },
         DevCol::Kind => kind_text(view),
-        DevCol::State => {
-            if view.online {
-                RichText::new("Online").color(theme::OK)
-            } else {
-                RichText::new("Offline").color(FAINT)
+        DevCol::State => match d.presence.last() {
+            Some(s) if view.online && !d.this_pc && now.saturating_sub(s.start) >= 60 => {
+                RichText::new(format!("Online now · {}", format::age(now - s.start)))
+                    .color(theme::OK)
             }
-        }
+            _ if view.online => RichText::new("Online now").color(theme::OK),
+            _ if d.last_seen == 0 => dash(),
+            _ => RichText::new(format!("Offline · seen {}", ago(now, d.last_seen))).color(FAINT),
+        },
         DevCol::FirstSeen => RichText::new(ago(now, d.first_seen)).color(MUTED),
         DevCol::LastSeen => {
             if view.online {
@@ -341,15 +416,27 @@ fn cell_text(view: &DeviceView, col: DevCol, now: u64) -> RichText {
     }
 }
 
+/// One line of the Changes tab.
+#[derive(Clone, Copy)]
+enum Row<'a> {
+    Event(&'a Event),
+    /// A device came online: the start of a session.
+    Came(&'a DeviceView, &'a Session),
+    /// A device went offline: the end of a finished session.
+    Left(&'a DeviceView, &'a Session),
+}
+
 /// Something chosen from a device's menu or detail panel.
 enum DeviceAction {
     ScanPorts(Vec<IpAddr>),
     Rename(String),
     Forget(String),
     Copied(&'static str),
+    /// Start or stop alerting when the device goes offline or comes back.
+    Watch(String),
 }
 
-fn device_menu(ui: &mut Ui, view: &DeviceView, action: &mut Option<DeviceAction>) {
+fn device_menu(ui: &mut Ui, view: &DeviceView, watched: bool, action: &mut Option<DeviceAction>) {
     let d = &view.device;
     if let Some(ip) = d.ip {
         if ui.button("Copy address").clicked() {
@@ -371,6 +458,19 @@ fn device_menu(ui: &mut Ui, view: &DeviceView, action: &mut Option<DeviceAction>
     }
     if ui.button("Rename…").clicked() {
         *action = Some(DeviceAction::Rename(d.key.clone()));
+        ui.close();
+    }
+    if !d.this_pc
+        && ui
+            .button(if watched {
+                "Stop watching"
+            } else {
+                "Watch this device"
+            })
+            .on_hover_text("Alert when it goes offline or comes back")
+            .clicked()
+    {
+        *action = Some(DeviceAction::Watch(d.key.clone()));
         ui.close();
     }
     if !d.this_pc && ui.button("Forget this device").clicked() {
@@ -706,7 +806,14 @@ impl App {
                             if response.clicked() {
                                 clicked = Some(entry.device.key.clone());
                             }
-                            response.context_menu(|ui| device_menu(ui, entry, &mut action));
+                            let watched = self
+                                .prefs
+                                .alerts
+                                .watched_devices
+                                .contains(&entry.device.key);
+                            response.context_menu(|ui| {
+                                device_menu(ui, entry, watched, &mut action);
+                            });
                         });
                     });
             });
@@ -804,6 +911,22 @@ impl App {
                 self.notify("Device forgotten");
             }
             Some(DeviceAction::Copied(what)) => self.notify(what),
+            Some(DeviceAction::Watch(key)) => {
+                let name = view
+                    .device(&key)
+                    .map(watch_name)
+                    .unwrap_or_else(|| key.clone());
+                let list = &mut self.prefs.alerts.watched_devices;
+                if list.contains(&key) {
+                    list.retain(|k| *k != key);
+                    self.notify(format!("No longer watching {name}"));
+                } else {
+                    list.push(key);
+                    self.notify(format!(
+                        "Watching {name}: an alert when it goes offline or comes back"
+                    ));
+                }
+            }
             None => {}
         }
     }
@@ -926,7 +1049,24 @@ impl App {
                         }
                     });
                 }
+                if !d.this_pc {
+                    let mut watched = self.prefs.alerts.watched_devices.contains(&d.key);
+                    if ui
+                        .checkbox(&mut watched, "Watch this device")
+                        .on_hover_text(
+                            "Alert when it has been offline for 10 minutes, and when it comes \
+                             back. The alert rule \u{201c}Watched device online or offline\u{201d} \
+                             decides how.",
+                        )
+                        .changed()
+                    {
+                        *action = Some(DeviceAction::Watch(d.key.clone()));
+                    }
+                }
                 ui.add_space(8.0);
+
+                self.presence_section(ui, view, entry, now);
+                ui.add_space(10.0);
 
                 widgets::caption(ui, "Identity");
                 egui::Grid::new("device-facts")
@@ -1072,7 +1212,15 @@ impl App {
                     .take(12)
                     .collect();
                 if !history.is_empty() {
-                    widgets::caption(ui, "History");
+                    ui.horizontal(|ui| {
+                        widgets::caption(ui, "History");
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.link(widgets::small("All its changes")).clicked() {
+                                self.network_page.changes_device = Some(d.key.clone());
+                                self.network_page.tab = Tab::Changes;
+                            }
+                        });
+                    });
                     for event in history {
                         ui.horizontal(|ui| {
                             widgets::dot(ui, event_color(event));
@@ -1085,6 +1233,117 @@ impl App {
                     }
                 }
             });
+    }
+
+    /// When the device was online: a strip for the last day or week, the
+    /// total, and its recent sessions.
+    fn presence_section(&mut self, ui: &mut Ui, view: &NetworkView, entry: &DeviceView, now: u64) {
+        let d = &entry.device;
+        widgets::caption(ui, "Seen online");
+        ui.horizontal(|ui| {
+            let page = &mut self.network_page;
+            ui.selectable_value(&mut page.presence_days, 1, "Last 24 hours");
+            ui.selectable_value(&mut page.presence_days, 7, "Last 7 days");
+        });
+        let days = self.network_page.presence_days.clamp(1, 7);
+        let from = now.saturating_sub(days * 86_400);
+        let window = view.online_window.max(60);
+        // A session still going on, or Wiresight still watching, reaches
+        // up to now rather than to the last sighting.
+        let reach = |list: &[Session]| -> Vec<(u64, u64)> {
+            list.iter()
+                .map(|s| {
+                    let end = if now.saturating_sub(s.end) <= window {
+                        now.max(s.end)
+                    } else {
+                        s.end
+                    };
+                    (s.start, end)
+                })
+                .filter_map(|(a, b)| {
+                    let (a, b) = (a.max(from), b.min(now));
+                    (a <= b).then_some((a, b))
+                })
+                .collect()
+        };
+        let online = reach(&d.presence);
+        let watched = reach(&view.watched);
+        presence_strip(ui, &online, &watched, from, now, days);
+        let total: u64 = online.iter().map(|(a, b)| b - a).sum();
+        let watching: u64 = watched.iter().map(|(a, b)| b - a).sum();
+        let period = if days == 1 { "24 hours" } else { "7 days" };
+        ui.label(format!(
+            "Online {} in the last {period}",
+            if total == 0 && !online.is_empty() {
+                "briefly".to_owned()
+            } else {
+                span_text(total)
+            }
+        ));
+        let length = now - from;
+        if watching + 60 < length {
+            ui.add(
+                egui::Label::new(widgets::small(format!(
+                    "Wiresight was looking at the network for {} of that time. The dark parts \
+                     are when it was closed or not checking, so the device may have been \
+                     online then too.",
+                    span_text(watching)
+                )))
+                .wrap(),
+            );
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            for (color, label) in [
+                (theme::OK, "online"),
+                (OFFLINE, "offline"),
+                (NOT_WATCHING, "not watched"),
+            ] {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
+                ui.painter().rect_filled(rect, 2.0, color);
+                ui.label(widgets::small(label));
+                ui.add_space(6.0);
+            }
+        });
+        if d.presence.is_empty() {
+            ui.label(widgets::small("No sightings recorded yet."));
+            return;
+        }
+        ui.add_space(4.0);
+        let current = d.current_session(now, window).copied();
+        for session in d.presence.iter().rev().take(8) {
+            let ongoing = entry.online && current.as_ref() == Some(session);
+            ui.horizontal(|ui| {
+                widgets::dot(ui, if ongoing { theme::OK } else { FAINT });
+                // The address first, from the right, so a long line is cut
+                // short instead of running into it.
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if let Some(ip) = session.ip {
+                        ui.label(widgets::small(ip.to_string()).monospace());
+                    }
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(session_text(session, now, ongoing)).size(12.5),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+        }
+        if d.presence.len() > 8 {
+            let days = self.prefs.discovery.history_days;
+            ui.label(widgets::small(format!(
+                "Showing the latest 8 of {} sessions, kept {}.",
+                d.presence.len(),
+                if days == 0 {
+                    "for this run only".to_owned()
+                } else {
+                    format!("for {days} days")
+                }
+            )));
+        }
     }
 
     fn device_ports(
@@ -1319,6 +1578,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_space(84.0);
                             for (pid, name) in port.programs.iter().take(4) {
+                                widgets::program_icon(ui, name.as_str());
                                 if ui
                                     .link(RichText::new(format!("{name} ({pid})")).size(12.5))
                                     .on_hover_text("Show this process")
@@ -1356,31 +1616,125 @@ impl App {
     }
 
     fn changes_tab(&mut self, ui: &mut Ui, view: &NetworkView, now: u64) {
+        /// Most rows listed at once.
+        const MAX_ROWS: usize = 400;
+        // A device picked before may have been forgotten since.
+        if let Some(key) = &self.network_page.changes_device
+            && view.device(key).is_none()
+        {
+            self.network_page.changes_device = None;
+        }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.network_page.anomalies_only, "Only warnings");
-            ui.label(widgets::small(
-                "New devices, router hardware address changes, address conflicts (possible \
-                 ARP spoofing) and newly opened ports.",
-            ));
+            let page = &mut self.network_page;
+            let chosen = page
+                .changes_device
+                .as_deref()
+                .and_then(|k| view.device(k))
+                .map_or("All devices".to_owned(), watch_name);
+            egui::ComboBox::from_id_salt("changes-device")
+                .selected_text(chosen)
+                .width(220.0)
+                .height(360.0)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut page.changes_device, None, "All devices");
+                    let mut devices: Vec<&DeviceView> = view.devices.iter().collect();
+                    devices.sort_by_cached_key(|d| watch_name(d).to_lowercase());
+                    for d in devices {
+                        ui.selectable_value(
+                            &mut page.changes_device,
+                            Some(d.device.key.clone()),
+                            watch_name(d),
+                        );
+                    }
+                });
+            ui.checkbox(&mut page.anomalies_only, "Only warnings");
+            ui.add_enabled(
+                !page.anomalies_only,
+                egui::Checkbox::new(
+                    &mut page.comings_and_goings,
+                    "Devices coming online and going offline",
+                ),
+            );
         });
+        ui.label(widgets::small(
+            "New devices, router hardware address changes, address conflicts (possible ARP \
+             spoofing), address changes and ports opening or closing. Kept with the device \
+             history, across restarts.",
+        ));
         ui.add_space(6.0);
         let only = self.network_page.anomalies_only;
-        let events: Vec<&Event> = view
+        let device = self.network_page.changes_device.clone();
+        let for_device = |key: Option<&String>| device.is_none() || key == device.as_ref();
+        let mut rows: Vec<(u64, Row)> = view
             .events
             .iter()
-            .rev()
             .filter(|e| !only || e.severity().is_some_and(|s| s >= Severity::Warning))
+            .filter(|e| for_device(e.device.as_ref()))
+            .map(|e| (e.at, Row::Event(e)))
             .collect();
-        if events.is_empty() {
-            ui.label(widgets::muted("Nothing has changed yet."));
+        if self.network_page.comings_and_goings && !only {
+            let window = view.online_window.max(60);
+            for d in view
+                .devices
+                .iter()
+                .filter(|d| !d.device.this_pc && for_device(Some(&d.device.key)))
+            {
+                for s in &d.device.presence {
+                    rows.push((s.start, Row::Came(d, s)));
+                    if now.saturating_sub(s.end) > window {
+                        rows.push((s.end, Row::Left(d, s)));
+                    }
+                }
+            }
+        }
+        rows.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+        if rows.is_empty() {
+            ui.label(widgets::muted(if device.is_some() {
+                "Nothing has changed for this device yet."
+            } else {
+                "Nothing has changed yet."
+            }));
             return;
         }
+        let total = rows.len();
+        rows.truncate(MAX_ROWS);
         let mut open_device = None;
         egui::ScrollArea::vertical()
             .id_salt("network-changes")
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                for event in events {
+                for (_, row) in rows {
+                    let event = match row {
+                        Row::Event(e) => e,
+                        Row::Came(d, s) | Row::Left(d, s) => {
+                            let came = matches!(row, Row::Came(..));
+                            ui.horizontal(|ui| {
+                                ui.add_space(16.0);
+                                widgets::dot(ui, if came { theme::OK } else { FAINT });
+                                let ip = s.ip.map_or(String::new(), |ip| format!(" at {ip}"));
+                                let text = if came {
+                                    format!("{} came online{ip}", watch_name(d))
+                                } else {
+                                    format!(
+                                        "{} went offline after {}",
+                                        watch_name(d),
+                                        span_text(s.seconds())
+                                    )
+                                };
+                                ui.label(RichText::new(text).color(MUTED));
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    let at = if came { s.start } else { s.end };
+                                    ui.label(widgets::small(clock(at, now)))
+                                        .on_hover_text(ago(now, at));
+                                    if ui.link("Show device").clicked() {
+                                        open_device = Some(d.device.key.clone());
+                                    }
+                                });
+                            });
+                            ui.add_space(2.0);
+                            continue;
+                        }
+                    };
                     let color = event_color(event);
                     card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
@@ -1400,6 +1754,11 @@ impl App {
                         ui.add(egui::Label::new(widgets::muted(event.detail())).wrap());
                     });
                     ui.add_space(4.0);
+                }
+                if total > MAX_ROWS {
+                    ui.label(widgets::small(format!(
+                        "Showing the latest {MAX_ROWS} of {total}. Pick a device to see its own."
+                    )));
                 }
             });
         if let Some(key) = open_device {
@@ -1669,7 +2028,56 @@ impl App {
             }
         });
         if let Some((ok, text)) = message {
-            ui.label(widgets::small(text).color(if ok { theme::OK } else { theme::WARNING }));
+            ui.add(
+                egui::Label::new(widgets::small(text).color(if ok {
+                    theme::OK
+                } else {
+                    theme::WARNING
+                }))
+                .wrap(),
+            );
+        }
+        let config = &mut self.prefs.discovery;
+        ui.checkbox(
+            &mut config.oui_auto_update,
+            "Keep the IEEE registry up to date",
+        )
+        .on_hover_text(
+            "Download the registry again when the copy on this PC gets old. If a download \
+                 fails, the copy you have is kept and it is tried again later.",
+        );
+        ui.add_enabled_ui(config.oui_auto_update, |ui| {
+            field(ui, "Check every", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut config.oui_update_days, 1..=365)
+                        .suffix(" days")
+                        .step_by(1.0)
+                        .integer(),
+                );
+            });
+        });
+        match &view.oui {
+            Some(OuiSource::Registry { at, .. }) => {
+                let mut line = format!("Last downloaded {}", ago(now, *at));
+                match config.oui_next_update(*at) {
+                    Some(next) if next > now => {
+                        line.push_str(&format!(" · next update in {}", format::age(next - now)));
+                    }
+                    Some(_) if busy => {}
+                    Some(_) => line.push_str(" · next update soon"),
+                    None => {}
+                }
+                ui.label(widgets::small(line));
+            }
+            _ if config.oui_auto_update => {
+                ui.label(
+                    widgets::small(
+                        "Press Download registry once; after that Wiresight keeps it up to date.",
+                    )
+                    .color(theme::WARNING),
+                );
+            }
+            _ => {}
         }
         if let Some(d) = &self.network_page.discovery {
             if download {
@@ -1688,9 +2096,24 @@ impl App {
         }
     }
 
+    /// For the screenshot tour: open the detail panel of a device, so the
+    /// picture shows it.
+    pub(crate) fn tour_network(page: &mut Page) {
+        let pick = page
+            .view
+            .devices
+            .iter()
+            .filter(|d| !d.device.this_pc)
+            .max_by_key(|d| (d.online, d.device.presence.len()))
+            .or_else(|| page.view.devices.first());
+        page.selected = pick.map(|d| d.device.key.clone());
+        page.tab = Tab::Devices;
+    }
+
     /// Runs every frame, whichever page is shown: collect background
     /// results, apply changed preferences, raise alerts.
     pub(crate) fn network_tick(&mut self, ctx: &egui::Context) {
+        self.watch_devices(false);
         let Some(discovery) = &self.network_page.discovery else {
             return;
         };
@@ -1737,10 +2160,157 @@ impl App {
             .collect();
         self.network_page.announced = Some(newest.max(since));
         self.network_page.view = view;
+        self.watch_devices(true);
         // The alert rules decide how each change is announced.
         for event in fresh {
             self.raise_alert(event);
         }
+    }
+}
+
+impl App {
+    /// Alert when a watched device goes offline or comes back. Runs on
+    /// each new device list, and every half minute so an absence that
+    /// lasts is noticed without one.
+    fn watch_devices(&mut self, fresh: bool) {
+        let watched = &self.prefs.alerts.watched_devices;
+        let monitor = &mut self.alert_state.monitor;
+        if watched.is_empty()
+            || (!fresh
+                && monitor
+                    .devices_checked
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(30)))
+        {
+            return;
+        }
+        monitor.devices_checked = Some(std::time::Instant::now());
+        let devices: Vec<DeviceNow> = self
+            .network_page
+            .view
+            .devices
+            .iter()
+            .filter(|d| watched.contains(&d.device.key))
+            .map(|d| DeviceNow {
+                key: d.device.key.clone(),
+                name: watch_name(d),
+                online: d.online,
+            })
+            .collect();
+        let events = monitor
+            .devices
+            .update(&devices, watched, Self::wall_clock());
+        for event in events {
+            self.raise_alert(event);
+        }
+    }
+}
+
+/// A device's name for alerts: yours, its own, or its address.
+fn watch_name(view: &DeviceView) -> String {
+    let name = device_name(view);
+    if !name.is_empty() {
+        return name;
+    }
+    match (view.device.ip, view.device.mac) {
+        (Some(ip), _) => ip.to_string(),
+        (None, Some(mac)) => mac.to_string(),
+        (None, None) => view.device.key.clone(),
+    }
+}
+
+/// Strip colour for time Wiresight watched and the device was away.
+const OFFLINE: Color32 = Color32::from_rgb(110, 102, 178);
+/// Strip colour for time nobody was watching.
+const NOT_WATCHING: Color32 = theme::DEEP;
+
+/// A strip from `from` to `now`: dark where Wiresight was not watching,
+/// lighter where it watched, green where the device was online. Hovering
+/// tells the time and state at the pointer.
+fn presence_strip(
+    ui: &mut Ui,
+    online: &[(u64, u64)],
+    watched: &[(u64, u64)],
+    from: u64,
+    now: u64,
+    days: u64,
+) {
+    let width = ui.available_width().max(120.0);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 38.0), Sense::hover());
+    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(rect.width(), 22.0));
+    let painter = ui.painter_at(rect);
+    let length = now.saturating_sub(from).max(1) as f32;
+    let x = |t: u64| bar.left() + (t.clamp(from, now) - from) as f32 / length * bar.width();
+    let band = |a: u64, b: u64, min: f32| {
+        let (left, right) = (x(a), x(b));
+        egui::Rect::from_x_y_ranges(left..=right.max(left + min), bar.y_range())
+    };
+    painter.rect_filled(bar, 4.0, NOT_WATCHING);
+    for &(a, b) in watched {
+        painter.rect_filled(band(a, b, 1.0), 0.0, OFFLINE);
+    }
+    for &(a, b) in online {
+        painter.rect_filled(band(a, b, 2.0), 0.0, theme::OK);
+    }
+
+    // Marks every six hours, or at each midnight, in local time.
+    let offset = i64::from(qtime::offset_at(now)) * 60;
+    let step: i64 = if days <= 1 { 6 * 3600 } else { 86_400 };
+    let local_from = from as i64 + offset;
+    let mut mark = (local_from.div_euclid(step) + 1) * step;
+    let font = egui::FontId::proportional(10.5);
+    while mark - offset < now as i64 {
+        let t = (mark - offset) as u64;
+        let px = x(t);
+        painter.line_segment(
+            [egui::pos2(px, bar.top()), egui::pos2(px, bar.bottom())],
+            egui::Stroke::new(1.0, theme::BG.gamma_multiply(0.8)),
+        );
+        let local = qtime::local(t, qtime::offset_at(t));
+        // Hours sit on their mark; a day's name sits in the middle of it.
+        let (label, at) = if days <= 1 {
+            (format!("{:02}:00", local.hour), px)
+        } else {
+            let end = x(t.saturating_add(86_400).min(now));
+            (
+                WEEKDAYS[usize::from(local.weekday) % 7].to_owned(),
+                (px + end) / 2.0,
+            )
+        };
+        if at + 12.0 <= bar.right() {
+            painter.text(
+                egui::pos2(at, bar.bottom() + 3.0),
+                egui::Align2::CENTER_TOP,
+                label,
+                font.clone(),
+                FAINT,
+            );
+        }
+        mark += step;
+    }
+
+    if let Some(pos) = response.hover_pos() {
+        let fraction = ((pos.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+        let t = from + (fraction * length) as u64;
+        let near = |list: &[(u64, u64)], slack: u64| {
+            list.iter().any(|&(a, b)| t + slack >= a && t <= b + slack)
+        };
+        // Half a pixel's worth of time either side, so thin marks count.
+        let slack = (length / bar.width().max(1.0)) as u64;
+        let state = if near(online, slack) {
+            "online"
+        } else if near(watched, slack) {
+            "not seen"
+        } else {
+            "Wiresight was not watching"
+        };
+        painter.line_segment(
+            [
+                egui::pos2(pos.x, bar.top()),
+                egui::pos2(pos.x, bar.bottom()),
+            ],
+            egui::Stroke::new(1.0, theme::TEXT),
+        );
+        response.on_hover_text(format!("{}: {state}", clock(t, now)));
     }
 }
 

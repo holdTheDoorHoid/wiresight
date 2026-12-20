@@ -52,7 +52,9 @@ impl Blocked {
         }
     }
 
-    fn same_group(&self, other: &Blocked) -> bool {
+    /// Whether two entries are the same kind of connection (one line in
+    /// the list).
+    pub fn same_group(&self, other: &Blocked) -> bool {
         self.remote == other.remote
             && self.port == other.port
             && self.protocol == other.protocol
@@ -167,6 +169,12 @@ impl BlockLog {
                 .as_deref()
                 .is_none_or(|p| !same_program(p, program))
         });
+    }
+
+    /// Forget the entries for these kinds of connection.
+    pub fn forget_entries(&mut self, entries: &[Blocked]) {
+        self.entries
+            .retain(|e| !entries.iter().any(|x| x.same_group(e)));
     }
 
     /// Forget entries caused by a rule that no longer blocks.

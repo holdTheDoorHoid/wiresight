@@ -9,16 +9,46 @@ use eframe::egui::{
 
 use crate::columns::TableColumn;
 use crate::format;
+pub use crate::icons::Program;
 use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
 use wiresight_collect::Pattern;
 
 /// One measurement of machine-wide network throughput.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Sample {
     /// Seconds since the app started.
     pub at: f64,
     pub down: f64,
     pub up: f64,
+    /// Nobody was using the computer.
+    pub idle: bool,
+    /// Who was busy at that moment, when per-program traffic is measured.
+    pub moment: Option<std::sync::Arc<Moment>>,
+}
+
+/// The busiest programs and hosts at one point of the graph.
+#[derive(Debug, Clone, Default)]
+pub struct Moment {
+    /// Name, download rate, upload rate; busiest first.
+    pub programs: Vec<(String, f64, f64)>,
+    pub hosts: Vec<(String, f64, f64)>,
+}
+
+/// Something to mark on the graph's time line, such as an alert.
+#[derive(Debug, Clone)]
+pub struct Marker {
+    /// Seconds since the app started, like [`Sample::at`].
+    pub at: f64,
+    pub color: Color32,
+    pub text: String,
+}
+
+/// Extra layers for [`traffic_graph`].
+#[derive(Debug, Default)]
+pub struct GraphExtras<'a> {
+    pub markers: &'a [Marker],
+    /// A moment the user clicked, drawn as a line.
+    pub pinned: Option<f64>,
 }
 
 pub fn card_frame() -> Frame {
@@ -104,10 +134,43 @@ fn axis_max(peak: f64) -> f64 {
     }
 }
 
-fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
+/// Points of a smooth curve through `points` (Catmull-Rom, a few steps
+/// between each pair), kept within `floor` so it never dips below zero.
+pub fn smooth(points: &[Pos2], floor: f32) -> Vec<Pos2> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    const STEPS: usize = 6;
+    let mut out = Vec::with_capacity(points.len() * STEPS);
+    for i in 0..points.len() - 1 {
+        let p0 = points[i.saturating_sub(1)];
+        let p1 = points[i];
+        let p2 = points[i + 1];
+        let p3 = points[(i + 2).min(points.len() - 1)];
+        for step in 0..STEPS {
+            let t = step as f32 / STEPS as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let blend = |a: f32, b: f32, c: f32, d: f32| {
+                0.5 * (2.0 * b
+                    + (c - a) * t
+                    + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
+                    + (3.0 * b - a - 3.0 * c + d) * t3)
+            };
+            let x = blend(p0.x, p1.x, p2.x, p3.x);
+            let y = blend(p0.y, p1.y, p2.y, p3.y).min(floor);
+            out.push(Pos2::new(x, y));
+        }
+    }
+    if let Some(last) = points.last() {
+        out.push(*last);
+    }
+    out
+}
+
+pub fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
     let mut mesh = Mesh::default();
-    let top = color.gamma_multiply(0.38);
-    let bottom = color.gamma_multiply(0.02);
+    let top = color.gamma_multiply(0.80);
+    let bottom = color.gamma_multiply(0.30);
     for (i, p) in points.iter().enumerate() {
         mesh.colored_vertex(*p, top);
         mesh.colored_vertex(Pos2::new(p.x, baseline), bottom);
@@ -121,9 +184,17 @@ fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
 }
 
 /// Live area chart of download and upload rates over the last `window` seconds.
-pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: f64, height: f32) {
+/// Returns the time of the sample the user clicked, if any.
+pub fn traffic_graph(
+    ui: &mut Ui,
+    history: &VecDeque<Sample>,
+    now: f64,
+    window: f64,
+    height: f32,
+    extras: &GraphExtras<'_>,
+) -> Option<f64> {
     let (response, painter) =
-        ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::hover());
+        ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::click());
     let full = response.rect;
     // Leave room on the left for axis labels.
     let plot = Rect::from_min_max(
@@ -163,20 +234,94 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
             FontId::proportional(13.0),
             FAINT,
         );
-        return;
+        return None;
     }
 
     let clip = painter.with_clip_rect(plot);
+    // Idle stretches: shaded bands, like a dimmed screen.
+    let mut run: Option<f32> = None;
+    for pair in visible.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.idle && run.is_none() {
+            run = Some(x_of(a.at));
+        }
+        if !b.idle
+            && let Some(start) = run.take()
+        {
+            clip.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(start, plot.top()),
+                    Pos2::new(x_of(b.at), plot.bottom()),
+                ),
+                0,
+                theme::DEEP.gamma_multiply(0.55),
+            );
+        }
+    }
+    if let (Some(start), Some(last)) = (run, visible.last()) {
+        clip.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(start, plot.top()),
+                Pos2::new(x_of(last.at), plot.bottom()),
+            ),
+            0,
+            theme::DEEP.gamma_multiply(0.55),
+        );
+    }
     for (color, pick) in [
-        (theme::DOWN, (|s: &Sample| s.down) as fn(&Sample) -> f64),
-        (theme::UP, |s: &Sample| s.up),
+        (theme::up(), (|s: &Sample| s.up) as fn(&Sample) -> f64),
+        (theme::down(), |s: &Sample| s.down),
     ] {
         let points: Vec<Pos2> = visible
             .iter()
             .map(|s| Pos2::new(x_of(s.at), y_of(pick(s))))
             .collect();
+        let points = smooth(&points, plot.bottom());
         clip.add(area(&points, plot.bottom(), color));
-        clip.line(points, Stroke::new(1.8, color));
+        clip.line(points, Stroke::new(1.5, color.gamma_multiply(1.0)));
+    }
+
+    // Alerts on the time line: a small dot under the plot, with the text on hover.
+    let mut marker_tip = None;
+    for marker in extras.markers {
+        if now - marker.at > window || marker.at > now {
+            continue;
+        }
+        let center = Pos2::new(x_of(marker.at), plot.bottom() + 4.0);
+        painter.circle_filled(center, 3.5, marker.color);
+        if response
+            .hover_pos()
+            .is_some_and(|p| (p - center).length() < 7.0)
+        {
+            marker_tip = Some(marker.text.clone());
+        }
+    }
+    if let Some(at) = extras.pinned.filter(|at| now - at <= window) {
+        let x = x_of(at);
+        painter.vline(
+            x,
+            plot.y_range(),
+            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.8)),
+        );
+    }
+    let nearest_to = |x: f32| {
+        visible
+            .iter()
+            .min_by(|a, b| (x_of(a.at) - x).abs().total_cmp(&(x_of(b.at) - x).abs()))
+            .map(|s| s.at)
+    };
+    let clicked = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .filter(|p| plot.contains(*p))
+        .and_then(|p| nearest_to(p.x));
+    if let Some(text) = marker_tip {
+        response.clone().on_hover_text(text);
+        return clicked;
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     // Read-out for the sample nearest the pointer.
@@ -193,14 +338,20 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
                 plot.y_range(),
                 Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
             );
-            painter.circle_filled(Pos2::new(x, y_of(sample.down)), 3.5, theme::DOWN);
-            painter.circle_filled(Pos2::new(x, y_of(sample.up)), 3.5, theme::UP);
-            let text = format!(
+            painter.circle_filled(Pos2::new(x, y_of(sample.down)), 3.5, theme::down());
+            painter.circle_filled(Pos2::new(x, y_of(sample.up)), 3.5, theme::up());
+            let mut text = format!(
                 "{} ago\n↓ {}\n↑ {}",
                 format::age((now - sample.at).max(0.0) as u64),
                 format::rate(sample.down),
                 format::rate(sample.up)
             );
+            if sample.idle {
+                text.push_str("\nComputer idle");
+            }
+            if sample.moment.is_some() {
+                text.push_str("\nClick to see who");
+            }
             let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
             let size = galley.size() + Vec2::new(20.0, 14.0);
             let left = if x + 12.0 + size.x > plot.right() {
@@ -219,6 +370,7 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
             painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
         }
     }
+    clicked
 }
 
 /// Horizontal bar showing `fraction` of the available width.
@@ -354,7 +506,7 @@ pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Res
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(x, bottom - d), Pos2::new(x + width * 0.8, bottom)),
                 0,
-                theme::DOWN,
+                theme::down(),
             );
         }
         if u > 0.0 {
@@ -364,7 +516,7 @@ pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Res
                     Pos2::new(x + width * 0.8, bottom - d),
                 ),
                 0,
-                theme::UP,
+                theme::up(),
             );
         }
     }
@@ -448,6 +600,87 @@ pub fn bytes_text(bytes: u64) -> RichText {
         RichText::new("–").color(FAINT)
     } else {
         RichText::new(format::bytes(bytes))
+    }
+}
+
+/// Side of a program icon in lists and tables, in points. Fits the usual
+/// table row without making it taller.
+pub const PROGRAM_ICON: f32 = 16.0;
+
+/// The program's own icon, [`PROGRAM_ICON`] points square, or a plain
+/// window shape while it is being read or when it has none. Draws nothing
+/// when program icons are switched off in Settings › Display. Put it before
+/// the name in a horizontal layout (table cells are horizontal already).
+pub fn program_icon<'a>(ui: &mut Ui, program: impl Into<Program<'a>>) {
+    program_icon_sized(ui, program, PROGRAM_ICON);
+}
+
+/// [`program_icon`] at another size, such as in pop-ups.
+pub fn program_icon_sized<'a>(ui: &mut Ui, program: impl Into<Program<'a>>, side: f32) {
+    let image = crate::icons::image(ui.ctx(), program.into(), side);
+    if matches!(image, crate::icons::Image::Off) {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, ui.pixels_per_point());
+    match image {
+        crate::icons::Image::Texture(texture) => {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        _ => {
+            // A neutral window: frame with a title bar.
+            let r = rect.shrink(side * 0.1);
+            let stroke = Stroke::new(1.0, FAINT);
+            ui.painter().rect(
+                r,
+                CornerRadius::same(2),
+                FAINT.gamma_multiply(0.15),
+                stroke,
+                StrokeKind::Inside,
+            );
+            let bar = r.top() + r.height() * 0.3;
+            ui.painter().hline(r.x_range(), bar, stroke);
+        }
+    }
+}
+
+/// A program's icon followed by its name. Returns the name's response.
+pub fn program_label<'a>(
+    ui: &mut Ui,
+    program: impl Into<Program<'a>>,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        program_icon(ui, program);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
+impl<'a> From<&'a std::path::Path> for Program<'a> {
+    fn from(path: &'a std::path::Path) -> Self {
+        Program::path(path)
+    }
+}
+
+impl<'a> From<&'a str> for Program<'a> {
+    fn from(name: &'a str) -> Self {
+        Program::name(name)
+    }
+}
+
+impl<'a> From<&'a wiresight_core::ProcessInfo> for Program<'a> {
+    fn from(info: &'a wiresight_core::ProcessInfo) -> Self {
+        Program::new(info.exe.as_deref(), &info.name)
     }
 }
 

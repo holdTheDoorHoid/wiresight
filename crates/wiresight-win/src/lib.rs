@@ -16,7 +16,14 @@ mod elevation;
 #[cfg(windows)]
 mod etw;
 #[cfg(windows)]
+mod eventlog;
+#[cfg(windows)]
 mod icmp;
+#[cfg(windows)]
+mod icon;
+mod icon_pixels;
+#[cfg(windows)]
+mod idle;
 #[cfg(windows)]
 mod localtime;
 #[cfg(windows)]
@@ -24,16 +31,32 @@ mod neighbors;
 #[cfg(windows)]
 mod notify;
 #[cfg(windows)]
+mod pdh;
+#[cfg(windows)]
 mod process;
+#[cfg(windows)]
+mod proxy;
+#[cfg(windows)]
+mod registry;
 #[cfg(windows)]
 mod resolvers;
 #[cfg(windows)]
 mod services;
 #[cfg(windows)]
 mod signature;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
+mod task;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod version;
 pub mod wfp;
 #[cfg(windows)]
 mod wide;
+#[cfg(windows)]
+mod wlan;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -62,7 +85,14 @@ pub use elevation::{is_elevated, run_elevated};
 #[cfg(windows)]
 pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
+pub use eventlog::{EventLevel, EventLog};
+#[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
+#[cfg(windows)]
+pub use icon::{program_icon, stock_icon};
+pub use icon_pixels::{Icon, MAX_ICON_SIZE, StockIcon};
+#[cfg(windows)]
+pub use idle::{idle_seconds, session_locked};
 #[cfg(windows)]
 pub use localtime::utc_offset_minutes;
 #[cfg(windows)]
@@ -71,15 +101,31 @@ pub use neighbors::{
     set_multicast_interface_v6,
 };
 #[cfg(windows)]
-pub use notify::{Notifier, local_time, warning_sound};
+pub use notify::{Notifier, local_time, warning_sound, work_area};
+#[cfg(windows)]
+pub use pdh::{CounterId, MemoryInfo, PerfQuery, memory_info};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
+#[cfg(windows)]
+pub use proxy::{WinHttpProxy, winhttp_proxy};
+#[cfg(windows)]
+pub use registry::{RegRoot, RegValue, read_reg_value};
 #[cfg(windows)]
 pub use resolvers::{InternetFacts, internet_facts};
 #[cfg(windows)]
 pub use services::{ServiceInfo, services_by_pid};
 #[cfg(windows)]
 pub use signature::verify_signature;
+#[cfg(windows)]
+pub use startup::{set_startup_command, startup_command};
+#[cfg(windows)]
+pub use task::{SignInTask, remove_sign_in_task, set_sign_in_task, sign_in_task};
+#[cfg(windows)]
+pub use tray::{Tray, TrayEvent, TrayState};
+#[cfg(windows)]
+pub use version::file_version;
+#[cfg(windows)]
+pub use wlan::{WifiConnection, WifiInterface, WifiNetwork, WifiSecurity, wifi_interfaces};
 
 #[cfg(not(windows))]
 mod fallback {
@@ -144,9 +190,75 @@ mod fallback {
         pub fn new() -> Option<Self> {
             None
         }
-        pub fn show(&self, _title: &str, _body: &str, _warning: bool) {}
+        pub fn show(&self, _title: &str, _body: &str, _warning: bool, _image: Option<super::Icon>) {
+        }
     }
     pub fn warning_sound() {}
+    pub fn program_icon(_path: &Path, _size: u32) -> Option<super::Icon> {
+        None
+    }
+    pub fn stock_icon(_kind: super::StockIcon, _size: u32) -> Option<super::Icon> {
+        None
+    }
+    pub fn work_area() -> Option<(i32, i32, i32, i32)> {
+        None
+    }
+    pub fn startup_command(_name: &str) -> Option<String> {
+        None
+    }
+    pub fn set_startup_command(_name: &str, _command: Option<&str>) -> Result<(), String> {
+        Err("only on Windows".into())
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignInTask {
+        pub program: String,
+        pub arguments: String,
+        pub highest: bool,
+    }
+    pub fn sign_in_task(_name: &str) -> Result<Option<SignInTask>, String> {
+        Ok(None)
+    }
+    pub fn set_sign_in_task(_name: &str, _program: &Path, _arguments: &str) -> Result<(), String> {
+        Err("only on Windows".into())
+    }
+    pub fn remove_sign_in_task(_name: &str) -> Result<(), String> {
+        Ok(())
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TrayEvent {
+        Open,
+        Snooze(u32),
+        ToggleIncognito,
+        ToggleMiniViewer,
+        Quit,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct TrayState {
+        pub incognito: bool,
+        pub mini_viewer: bool,
+        pub snoozed: Option<String>,
+        pub tip: String,
+    }
+    #[derive(Debug)]
+    pub struct Tray;
+    impl Tray {
+        pub fn new(
+            _icon: Vec<u8>,
+            _size: u32,
+            _wake: Box<dyn Fn() + Send>,
+        ) -> Option<(Self, std::sync::mpsc::Receiver<TrayEvent>)> {
+            None
+        }
+        pub fn set_state(&self, _state: TrayState) {}
+        pub fn notify(
+            &self,
+            _title: &str,
+            _body: &str,
+            _warning: bool,
+            _image: Option<super::Icon>,
+        ) {
+        }
+    }
     /// Day of week (0 = Sunday), hour and minute; UTC off Windows.
     pub fn local_time() -> (u8, u8, u8) {
         let secs = std::time::SystemTime::now()
@@ -313,6 +425,40 @@ mod fallback {
         None
     }
 
+    // Performance counters (pdh.rs).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CounterId(usize);
+    #[derive(Debug)]
+    pub struct PerfQuery;
+    impl PerfQuery {
+        pub fn open() -> Result<Self, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn add(&mut self, _path: &str) -> Result<CounterId, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn collect(&mut self) -> Result<(), Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn values(&self, _id: CounterId) -> Result<Vec<(String, f64)>, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct MemoryInfo {
+        pub commit_total: u64,
+        pub commit_limit: u64,
+        pub commit_peak: u64,
+        pub physical_total: u64,
+        pub physical_available: u64,
+        pub system_cache: u64,
+        pub paged_pool: u64,
+        pub nonpaged_pool: u64,
+    }
+    pub fn memory_info() -> Result<MemoryInfo, Error> {
+        Err(Error::Unsupported)
+    }
+
     #[derive(Debug)]
     pub struct NetTrace;
     impl NetTrace {
@@ -321,6 +467,106 @@ mod fallback {
         }
         pub fn take(&self) -> std::collections::HashMap<FlowKey, FlowBytes> {
             Default::default()
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum RegRoot {
+        CurrentUser,
+        LocalMachine,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub enum RegValue {
+        Number(u64),
+        Text(String),
+        Bytes(Vec<u8>),
+    }
+    impl RegValue {
+        pub fn number(&self) -> Option<u64> {
+            match self {
+                RegValue::Number(n) => Some(*n),
+                _ => None,
+            }
+        }
+        pub fn text(&self) -> Option<&str> {
+            match self {
+                RegValue::Text(t) => Some(t),
+                _ => None,
+            }
+        }
+    }
+    pub fn read_reg_value(
+        _root: RegRoot,
+        _subkey: &str,
+        _name: &str,
+    ) -> Result<Option<RegValue>, Error> {
+        Err(Error::Unsupported)
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct WinHttpProxy {
+        pub named: bool,
+        pub automatic: bool,
+        pub proxy: String,
+        pub bypass: String,
+    }
+    pub fn winhttp_proxy() -> Result<WinHttpProxy, Error> {
+        Err(Error::Unsupported)
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub struct WifiSecurity {
+        pub security_enabled: bool,
+        pub auth: i32,
+        pub cipher: i32,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WifiNetwork {
+        pub ssid: Vec<u8>,
+        pub security: WifiSecurity,
+        pub access_points: u32,
+        pub signal: u32,
+        pub connected: bool,
+        pub remembered: bool,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WifiConnection {
+        pub ssid: Vec<u8>,
+        pub bssid: [u8; 6],
+        pub profile: String,
+        pub security: WifiSecurity,
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct WifiInterface {
+        pub description: String,
+        pub connection: Option<WifiConnection>,
+        pub networks: Vec<WifiNetwork>,
+        pub profiles: Vec<String>,
+    }
+    pub fn wifi_interfaces() -> Result<Vec<WifiInterface>, Error> {
+        Err(Error::Unsupported)
+    }
+    pub fn file_version(_path: &Path) -> Option<String> {
+        None
+    }
+    pub fn idle_seconds() -> Option<u64> {
+        None
+    }
+    pub fn session_locked() -> bool {
+        false
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum EventLevel {
+        Information,
+        Warning,
+        Error,
+    }
+    #[derive(Debug)]
+    pub struct EventLog;
+    impl EventLog {
+        pub fn open() -> Result<Self, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn write(&self, _level: EventLevel, _id: u32, _text: &str) -> Result<(), Error> {
+            Err(Error::Unsupported)
         }
     }
 }

@@ -101,6 +101,7 @@ impl App {
                     self.chart(ui, &snapshot);
                     ui.add_space(8.0);
                 }
+                self.data_plan_card(ui);
 
                 let cards = Card::enabled(&prefs);
                 for pair in cards.chunks(2) {
@@ -141,7 +142,8 @@ impl App {
     fn chart(&mut self, ui: &mut Ui, snapshot: &Snapshot) {
         let window = self.graph_window();
         let minutes = self.prefs.overview.chart_minutes;
-        card(ui, |ui| {
+        let mut save_picture = false;
+        let response = widgets::card_frame().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(widgets::strong("Network traffic").size(16.0));
                 ui.label(widgets::small(format!(
@@ -149,13 +151,18 @@ impl App {
                     if minutes == 1 { "" } else { "s" }
                 )));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    save_picture = ui
+                        .small_button("Save picture")
+                        .on_hover_text("Save a picture of this graph to your Pictures folder.")
+                        .clicked();
+                    ui.add_space(10.0);
                     rate_readout(
                         ui,
                         self.has_icons,
                         icon::UP,
                         "Up",
                         snapshot.net.sent_per_sec,
-                        theme::UP,
+                        theme::up(),
                     );
                     ui.add_space(14.0);
                     rate_readout(
@@ -164,12 +171,118 @@ impl App {
                         icon::DOWN,
                         "Down",
                         snapshot.net.received_per_sec,
-                        theme::DOWN,
+                        theme::down(),
                     );
                 });
             });
             ui.add_space(6.0);
-            widgets::traffic_graph(ui, &self.history, self.now(), window, 230.0);
+            let markers = self.alert_markers(window);
+            let extras = widgets::GraphExtras {
+                markers: &markers,
+                pinned: self.shell.pinned,
+            };
+            if let Some(at) =
+                widgets::traffic_graph(ui, &self.history, self.now(), window, 230.0, &extras)
+            {
+                self.shell.pinned = if self.shell.pinned == Some(at) {
+                    None
+                } else {
+                    Some(at)
+                };
+            }
+            self.pinned_moment(ui);
+        });
+        self.shell.graph_rect = Some(response.response.rect);
+        if save_picture {
+            let ctx = ui.ctx().clone();
+            self.snapshot_graph(&ctx);
+        }
+    }
+
+    /// Alerts in the graph's time span, as dots on its time line.
+    fn alert_markers(&self, window: f64) -> Vec<widgets::Marker> {
+        let now = self.now();
+        let wall = Self::wall_clock();
+        self.alert_state
+            .engine
+            .history()
+            .iter()
+            .filter(|e| wall.saturating_sub(e.at) as f64 <= window)
+            .map(|e| widgets::Marker {
+                at: now - wall.saturating_sub(e.at) as f64,
+                color: theme::severity_color(e.severity),
+                text: format!("{}: {}\n{}", e.rule_name, e.subject, e.message),
+            })
+            .collect()
+    }
+
+    /// Who was busy at the moment the user clicked on the graph.
+    fn pinned_moment(&mut self, ui: &mut Ui) {
+        let Some(at) = self.shell.pinned else {
+            return;
+        };
+        let sample = self
+            .history
+            .iter()
+            .find(|s| (s.at - at).abs() < 0.01)
+            .cloned();
+        let Some(sample) = sample else {
+            self.shell.pinned = None;
+            return;
+        };
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(widgets::strong(format!(
+                "{} ago",
+                format::age((self.now() - at).max(0.0) as u64)
+            )));
+            ui.label(widgets::small(format!(
+                "↓ {}  ↑ {}{}",
+                format::rate(sample.down),
+                format::rate(sample.up),
+                if sample.idle { " · computer idle" } else { "" }
+            )));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Close").clicked() {
+                    self.shell.pinned = None;
+                }
+            });
+        });
+        let Some(moment) = sample.moment else {
+            ui.label(widgets::small(
+                "Who was busy is only known when traffic is measured per program \
+                 (running as administrator).",
+            ));
+            return;
+        };
+        ui.columns(2, |columns| {
+            let pairs = [("Programs", &moment.programs), ("Hosts", &moment.hosts)];
+            for (ui, (title, rows)) in columns.iter_mut().zip(pairs) {
+                ui.label(widgets::muted(title));
+                if rows.is_empty() {
+                    ui.label(widgets::small("Nothing measured."));
+                }
+                for (name, down, up) in rows {
+                    ui.horizontal(|ui| {
+                        if title == "Programs" {
+                            widgets::program_icon(ui, name.as_str());
+                        }
+                        ui.label(name);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(format!("↑ {}", format::rate(*up)))
+                                    .color(theme::up())
+                                    .size(12.0),
+                            );
+                            ui.label(
+                                RichText::new(format!("↓ {}", format::rate(*down)))
+                                    .color(theme::down())
+                                    .size(12.0),
+                            );
+                        });
+                    });
+                }
+            }
         });
     }
 
@@ -261,6 +374,10 @@ impl App {
                     let row = ui
                         .horizontal(|ui| {
                             widgets::dot(ui, theme::severity_color(finding.severity));
+                            widgets::program_icon(
+                                ui,
+                                widgets::Program::new(group.exe.as_deref(), &group.name),
+                            );
                             ui.label(widgets::strong(group.name.as_str()));
                             ui.add(
                                 egui::Label::new(widgets::muted(finding.title.as_str())).truncate(),
@@ -315,6 +432,9 @@ impl App {
                                     .color(FAINT)
                                     .size(12.0),
                             );
+                            if let Some(first) = h.programs.first() {
+                                widgets::program_icon(ui, first.as_str());
+                            }
                         });
                     });
                 }
@@ -348,6 +468,7 @@ impl App {
                                     .monospace()
                                     .color(theme::WARNING),
                             );
+                            widgets::program_icon(ui, *name);
                             ui.label(*name);
                         })
                         .response
@@ -461,6 +582,7 @@ fn most_connected(ui: &mut Ui, snapshot: &Snapshot, rows: usize, group: bool) ->
             .vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 3.0;
                 ui.horizontal(|ui| {
+                    widgets::program_icon(ui, name.as_str());
                     ui.label(name.as_str());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(RichText::new(count.to_string()).color(MUTED));

@@ -4,11 +4,16 @@
 //! unit-tested on any platform.
 #![forbid(unsafe_code)]
 
+pub mod domains;
 pub mod model;
+pub mod resources;
 pub mod rules;
 pub mod vt;
 
 pub use model::*;
+pub use resources::{
+    CoreUse, CpuUse, DiskUse, EngineUse, GpuUse, MemoryUse, ProcessGpu, Reading, Resources,
+};
 pub use rules::{Environment, Finding, RuleId, Severity};
 pub use vt::{VtLookup, VtState, VtVerdict};
 

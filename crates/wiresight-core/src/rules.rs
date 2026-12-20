@@ -42,6 +42,8 @@ pub enum RuleId {
     ListensOnAllInterfaces,
     InboundRemoteDesktop,
     ImageMissing,
+    /// Host names that look machine-generated; see [`crate::domains`].
+    RandomLookingNames,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

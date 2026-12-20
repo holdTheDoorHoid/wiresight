@@ -140,6 +140,33 @@ pub struct Config {
     pub history_days: u32,
     /// Count traffic between programs on this PC (loopback) as network use.
     pub count_loopback: bool,
+    /// Incognito: record no history at all. The live view still works.
+    pub incognito: bool,
+    /// Programs (file names such as `firefox.exe`, or full paths) whose
+    /// activity is never recorded in any history.
+    pub incognito_programs: Vec<String>,
+    /// Connection history: how long it is kept and how big it may grow.
+    pub connection_history: crate::history::Settings,
+}
+
+impl Config {
+    /// Whether activity of the program `name` (with file `exe`, if known)
+    /// may be written to history. Every history must ask this first.
+    pub fn records(&self, name: &str, exe: Option<&std::path::Path>) -> bool {
+        if self.incognito {
+            return false;
+        }
+        !self.incognito_programs.iter().any(|entry| {
+            let entry = entry.trim();
+            !entry.is_empty()
+                && (entry.eq_ignore_ascii_case(name)
+                    || exe.is_some_and(|exe| {
+                        exe.as_os_str()
+                            .to_string_lossy()
+                            .eq_ignore_ascii_case(entry)
+                    }))
+        })
+    }
 }
 
 impl Default for Config {
@@ -149,6 +176,9 @@ impl Default for Config {
             host_names: HostNames::CacheOnly,
             history_days: 7,
             count_loopback: false,
+            incognito: false,
+            incognito_programs: Vec::new(),
+            connection_history: crate::history::Settings::default(),
         }
     }
 }

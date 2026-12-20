@@ -516,7 +516,16 @@ impl App {
         if let Some(h) = users.first() {
             widgets::caption(ui, "On this PC");
             grid(ui, "addr-local", |ui| {
-                row(ui, "Programs", &h.programs.join(", "), false, action);
+                if !h.programs.is_empty() {
+                    ui.label(widgets::muted("Programs"));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for name in &h.programs {
+                            widgets::program_label(ui, name.as_str(), name.as_str());
+                        }
+                    });
+                    ui.end_row();
+                }
                 row(
                     ui,
                     "Open connections",
@@ -712,6 +721,84 @@ impl App {
     }
 
     /// This feature's section of Settings.
+    /// Automatic checks for newer releases of the installed databases.
+    fn database_updates(&mut self, ui: &mut Ui, status: &intel::Status) {
+        let config = &mut self.prefs.intel;
+        ui.checkbox(
+            &mut config.auto_update,
+            "Check for new releases of installed databases",
+        )
+        .on_hover_text(
+            "Asks download.db-ip.com whether a newer release exists, and downloads it if so. \
+             Nothing about your connections is sent.",
+        );
+        ui.add_enabled_ui(config.auto_update, |ui| {
+            field(ui, "Check every", |ui| {
+                ui.add(
+                    egui::Slider::new(&mut config.update_days, 1..=90)
+                        .suffix(" days")
+                        .step_by(1.0)
+                        .integer(),
+                );
+            });
+        });
+        ui.label(widgets::small(
+            "DB-IP publishes a new release once a month, usually on the first day. A new file \
+             is only downloaded when a newer month's release exists; checking more often picks \
+             it up sooner after it appears.",
+        ));
+        let check = &status.update_check;
+        let now = App::wall_clock();
+        let mut parts = Vec::new();
+        if check.running {
+            parts.push("Checking now…".to_owned());
+        } else if check.at == 0 {
+            parts.push("Not checked yet".to_owned());
+        } else {
+            parts.push(format!(
+                "Last checked {} ago",
+                format::age(now.saturating_sub(check.at))
+            ));
+        }
+        let installed = status.city.installed || status.asn.installed;
+        match config
+            .clone()
+            .repaired()
+            .next_update_check(check.at, check.failed)
+        {
+            Some(_) if !installed => parts.push("checks start once a database is installed".into()),
+            Some(next) if next > now && !check.running => {
+                parts.push(format!("next check in {}", format::age(next - now)))
+            }
+            Some(_) if !check.running => parts.push("next check soon".into()),
+            _ => {}
+        }
+        ui.horizontal(|ui| {
+            ui.label(widgets::small(parts.join(" · ")));
+            if installed
+                && !check.running
+                && status.download.is_none()
+                && ui
+                    .small_button("Check now")
+                    .on_hover_text("Look for a newer release now")
+                    .clicked()
+                && !self.remote_page.intel.check_for_updates()
+            {
+                self.notify("Could not start the check");
+            }
+        });
+        if !check.note.is_empty() && !check.running {
+            ui.add(
+                egui::Label::new(widgets::small(check.note.as_str()).color(if check.failed {
+                    theme::WARNING
+                } else {
+                    MUTED
+                }))
+                .wrap(),
+            );
+        }
+    }
+
     pub(crate) fn remote_settings(&mut self, ui: &mut Ui) {
         let status = self.remote_page.intel.status();
         section(
@@ -728,7 +815,8 @@ impl App {
                  multicast, documentation ranges…) are explained from a built-in list. \
                  Nothing is sent.",
                 "Location databases: downloaded from download.db-ip.com only when you press \
-                 Download (or once a month, if you turn updates on). After that every lookup \
+                 Download (or when a newer release is out, if you turn on update checks). \
+                 After that every lookup \
                  happens on this PC.",
                 "Registration lookups (RDAP): send the address to its regional registry \
                  (ARIN, RIPE NCC, APNIC, LACNIC or AFRINIC) over HTTPS, after fetching the \
@@ -855,11 +943,7 @@ impl App {
             },
             None => {}
         }
-        ui.checkbox(
-            &mut self.prefs.intel.monthly_update,
-            "Download new releases of installed databases once a month",
-        )
-        .on_hover_text("DB-IP publishes a new release at the start of each month.");
+        self.database_updates(ui, &status);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             ui.label(widgets::small("Data by DB-IP, licensed under "));
