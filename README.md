@@ -59,11 +59,15 @@ cloud service behind it.
   - a running program whose file is gone from disk
   - VirusTotal detections
 - **Firewall** – block or allow programs, addresses, networks and ports, from
-  the Firewall page or by right-clicking a program or connection. Three
-  modes: *Normal* (everything allowed unless a rule blocks it), *Lockdown*
-  (programs must be allowed first; new ones are listed for you to allow,
-  with safe exceptions so Windows keeps working) and *Block all* (one click
-  disconnects, one click undoes it). Rules can last for good, for an hour,
+  the Firewall page or by right-clicking a program or connection. Four
+  modes: *Normal* (everything allowed unless a rule blocks it), *Ask to
+  connect* (a program without a rule is held back and a small card asks
+  Allow, Block, Local network only or Later; unanswered, it stays blocked),
+  *Lockdown* (programs must be allowed first; new ones are listed for you
+  to allow, with safe exceptions so Windows keeps working) and *Block all*
+  (one click disconnects, one click undoes it). *Pause firewall* takes
+  every Wiresight filter out of Windows and keeps the rules until you
+  resume. Rules can last for good, for an hour,
   until Windows restarts or until Wiresight closes, and each one reads as a
   sentence. More specific rules win, and the page shows the order and can
   test which rule would decide a connection. Blocked attempts are logged
@@ -78,6 +82,24 @@ cloud service behind it.
   - *Local network only*: allow a program to reach your own network but not
     the internet, from its right-click menu or with the address
     `local network` in any rule.
+  - *Firewall profiles by network* (Home, Work, Public or your own): each
+    has its own mode, rules can belong to some profiles only, and a
+    profile can switch on by itself when you join a network you linked to
+    it (recognised by its name and router).
+  - *Program settings*: per program, a default (follow the mode, allow,
+    block or ask) and switches to block the internet, the local network,
+    this PC itself or incoming connections.
+  - Rules for a country, a continent, a network owner (AS number) or a
+    host name (`example.com`, `*.example.com`). Countries and owners are
+    turned into addresses with the address-lookup databases; host names
+    are matched through the Windows DNS cache, so only addresses the cache
+    has seen are covered.
+  - Bulk actions: tick rules, or lines of the blocked list, to allow,
+    block, change how long they last or delete them at once.
+  - Automatic cleanup of rules for programs that were deleted (on) or not
+    seen for a number of days (off).
+  - Export and import of rules, profiles, mode and settings as a JSON file;
+    an import shows what would change first.
   - An optional block on about 300 ports known from old malware.
   - Tamper checks: Wiresight's rules file is put back if another program
     changes it, and changes to the Windows hosts file are reported (it is
@@ -86,7 +108,9 @@ cloud service behind it.
     Feodo Tracker, CINS Army, blocklist.de and StevenBlack's hosts list.
     Connections to listed addresses or names are marked in a *Threat list*
     column on the Connections page, can raise an alert, and (for address
-    lists) can be blocked by the firewall.
+    lists) can be blocked by the firewall. *Your own list* works the same
+    way from a text file on this PC: addresses, networks, host names,
+    countries and AS numbers, with `#` comments; nothing is downloaded.
 - **Network** – the devices on your local network: address, name (from
   mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
   the kind of device, and when it was first and last seen. Port scans of
