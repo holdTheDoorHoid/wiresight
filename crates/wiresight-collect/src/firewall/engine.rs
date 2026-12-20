@@ -732,6 +732,36 @@ impl Firewall {
         });
     }
 
+    /// Import an export: add its rules to the current ones, or replace the
+    /// rules, profiles and mode with the file's. Worked out against the
+    /// rules as they are now.
+    pub fn import(
+        &self,
+        import: &super::transfer::Export,
+        replace: bool,
+    ) -> super::transfer::Outcome {
+        let mut outcome = super::transfer::Outcome::default();
+        let mut old_ids = Vec::new();
+        self.update(|file| {
+            let now = unix_now();
+            let (new, result) = if replace {
+                old_ids = file.rules.iter().map(|r| r.id).collect();
+                super::transfer::replace(file, import, now)
+            } else {
+                super::transfer::merge(file, import, now)
+            };
+            *file = new;
+            outcome = result;
+        });
+        if !old_ids.is_empty() {
+            let mut log = lock(&self.shared.log);
+            for id in old_ids {
+                log.forget_cause(Cause::Rule(id));
+            }
+        }
+        outcome
+    }
+
     /// Remove several rules at once.
     pub fn remove_rules(&self, ids: &[u64]) {
         self.update(|file| {

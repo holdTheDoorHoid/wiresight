@@ -34,6 +34,7 @@ pub mod reconcile;
 pub mod rule;
 pub mod store;
 pub mod tamper;
+pub mod transfer;
 
 use serde::{Deserialize, Serialize};
 

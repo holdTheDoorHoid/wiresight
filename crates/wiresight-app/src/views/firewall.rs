@@ -11,6 +11,7 @@ mod learning;
 mod networks;
 mod program;
 mod threats;
+mod transfer;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -280,6 +281,7 @@ enum Confirm {
     BlockSystem(Rule),
     Delete(u64, String),
     DeleteMany(Vec<u64>),
+    ImportReplace,
     Emergency,
     Lockdown,
     Ask,
@@ -437,6 +439,8 @@ pub(crate) struct Page {
     selected_blocked: Vec<Blocked>,
     /// How long rules made or changed by a bulk action last.
     bulk_length: Length,
+    /// Export and import.
+    transfer: transfer::State,
 }
 
 impl Page {
@@ -486,6 +490,7 @@ impl Page {
             selected_rules: Default::default(),
             selected_blocked: Vec::new(),
             bulk_length: Length::Always,
+            transfer: Default::default(),
         };
         page.refresh();
         page
@@ -1339,6 +1344,11 @@ impl App {
             Confirm::Delete(_, summary) => {
                 ("Delete this rule?".to_owned(), summary.clone(), "Delete")
             }
+            Confirm::ImportReplace => (
+                "Replace your rules?".to_owned(),
+                self.firewall_import_question(),
+                "Replace",
+            ),
             Confirm::DeleteMany(ids) => (
                 format!("Delete {} rules?", ids.len()),
                 "The selected rules are removed for good, from the list and from Windows. To \
@@ -1418,6 +1428,7 @@ impl App {
                 }
                 self.notify("Rule deleted");
             }
+            Confirm::ImportReplace => self.firewall_import(true),
             Confirm::DeleteMany(ids) => {
                 if let Some(fw) = self.firewall_handle() {
                     fw.remove_rules(&ids);
@@ -2816,6 +2827,7 @@ impl App {
         );
         self.firewall_ask_settings(ui);
         self.firewall_cleanup_settings(ui);
+        self.firewall_transfer_settings(ui);
         ui.add_space(10.0);
         ui.label(widgets::strong("Emergency stop"));
         if ui
