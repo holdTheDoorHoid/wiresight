@@ -50,6 +50,9 @@ pub enum Source {
     NetBios,
     PortScan,
     ThisPc,
+    /// Heard announcing itself (mDNS, SSDP, NetBIOS, LLMNR) without being
+    /// asked.
+    Passive,
 }
 
 impl Source {
@@ -64,6 +67,7 @@ impl Source {
             Source::NetBios => "NetBIOS",
             Source::PortScan => "port scan",
             Source::ThisPc => "this PC",
+            Source::Passive => "heard passively",
         }
     }
 
@@ -104,6 +108,9 @@ pub struct Round {
     pub gateways: Vec<IpAddr>,
     /// This PC's own hardware addresses.
     pub own_macs: Vec<Mac>,
+    /// Raise no new-device events for this round (passive sightings while
+    /// such alerts are off or in their grace period).
+    pub quiet: bool,
 }
 
 /// An open port on a device.
@@ -800,7 +807,7 @@ impl Store {
                     };
                     self.devices.push(Device::new(key.clone(), now));
                     let this_pc = obs.mac.is_some_and(|m| round.own_macs.contains(&m));
-                    if baseline && !this_pc {
+                    if baseline && !this_pc && !round.quiet {
                         self.push_event(
                             now,
                             Some(key),

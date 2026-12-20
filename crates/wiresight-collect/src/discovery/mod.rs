@@ -16,10 +16,12 @@ pub mod banner;
 pub mod classify;
 mod engine;
 mod inflight;
+pub mod ipv6;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
 pub mod oui;
+pub mod passive;
 mod pool;
 pub mod portscan;
 mod schedule;
@@ -37,6 +39,7 @@ pub use classify::{Confidence, DeviceKind, Guess};
 pub use engine::{DeviceView, Discovery, LocalNetwork, NetworkView, ProgressView};
 pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targets};
 pub use oui::OuiSource;
+pub use passive::{ListenConfig, ListenStatus};
 pub use portscan::Tuning;
 pub use schedule::ScanEngine;
 pub use services::{PortPreset, parse_ports};
@@ -142,6 +145,8 @@ pub struct Config {
     /// Probe order, second looks, quick rescans and rescans on a new
     /// network.
     pub engine: ScanEngine,
+    /// Passive listening and IPv6 discovery.
+    pub listen: ListenConfig,
 }
 
 impl Default for Config {
@@ -176,6 +181,7 @@ impl Default for Config {
             oui_auto_update: false,
             oui_update_days: 30,
             engine: ScanEngine::default(),
+            listen: ListenConfig::default(),
         }
     }
 }

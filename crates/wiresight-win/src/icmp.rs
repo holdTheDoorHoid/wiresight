@@ -13,7 +13,9 @@ use windows::Win32::NetworkManagement::IpHelper::{
     Icmp6ParseReplies, Icmp6SendEcho2, IcmpCloseHandle, IcmpCreateFile, IcmpParseReplies,
     IcmpSendEcho, IcmpSendEcho2Ex,
 };
-use windows::Win32::Networking::WinSock::{AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6};
+use windows::Win32::Networking::WinSock::{
+    AF_INET6, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN6, SOCKADDR_IN6_0,
+};
 use windows::Win32::System::IO::IO_STATUS_BLOCK;
 use windows::Win32::System::Threading::{
     CreateEventW, ResetEvent, WaitForMultipleObjects, WaitForSingleObject,
@@ -119,8 +121,16 @@ fn timeout_ms(timeout: Duration) -> u32 {
 pub fn ping(target: IpAddr, options: &PingOptions) -> PingOutcome {
     match target {
         IpAddr::V4(v4) => ping4(v4, options),
-        IpAddr::V6(v6) => ping6(v6, options),
+        IpAddr::V6(v6) => ping6(v6, 0, options),
     }
+}
+
+/// Ping an IPv6 address out of interface `scope_id`, as needed for
+/// link-local and link-scope multicast addresses such as `ff02::1` (every
+/// device on the link). Only the first answer is returned, but every device
+/// that answers also ends up in Windows' neighbour table.
+pub fn ping_v6_scoped(target: Ipv6Addr, scope_id: u32, options: &PingOptions) -> PingOutcome {
+    ping6(target, scope_id, options)
 }
 
 fn payload(options: &PingOptions) -> Vec<u8> {
@@ -182,7 +192,7 @@ fn ping4(target: Ipv4Addr, options: &PingOptions) -> PingOutcome {
     )
 }
 
-fn ping6(target: Ipv6Addr, options: &PingOptions) -> PingOutcome {
+fn ping6(target: Ipv6Addr, scope_id: u32, options: &PingOptions) -> PingOutcome {
     // SAFETY: no arguments; the handle is closed by `IcmpHandle`.
     let handle = match unsafe { Icmp6CreateFile() } {
         Ok(h) => IcmpHandle(h),
@@ -203,6 +213,9 @@ fn ping6(target: Ipv6Addr, options: &PingOptions) -> PingOutcome {
             u: IN6_ADDR_0 {
                 Byte: target.octets(),
             },
+        },
+        Anonymous: SOCKADDR_IN6_0 {
+            sin6_scope_id: scope_id,
         },
         ..Default::default()
     };

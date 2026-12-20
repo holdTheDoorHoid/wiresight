@@ -1090,15 +1090,7 @@ impl App {
                         if let Some(ip) = d.ip {
                             line(ui, "Address", RichText::new(ip.to_string()).monospace());
                         }
-                        for ip in d.other_ips.iter().take(4) {
-                            line(
-                                ui,
-                                "Also",
-                                RichText::new(ip.to_string())
-                                    .monospace()
-                                    .color(theme::muted()),
-                            );
-                        }
+                        super::network_live::address_lines(ui, d);
                         if let Some(mac) = d.mac {
                             line(ui, "Hardware", RichText::new(mac.to_string()).monospace());
                         }
@@ -1895,6 +1887,12 @@ impl App {
         .on_hover_text(
             "Only used when the DNS server is itself on your local network (usually the \
                  router), so device addresses are never sent to an outside DNS service.",
+        );
+        super::network_live::settings(
+            ui,
+            &mut config.listen,
+            &view.listening,
+            config.auto != AutoMode::Off,
         );
 
         sub(ui, "Scan intensity");
