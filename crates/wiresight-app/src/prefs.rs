@@ -183,6 +183,9 @@ impl Prefs {
         if !self.connection_columns.contains(&ConnCol::Program) {
             self.connection_columns.insert(0, ConnCol::Program);
         }
+        // DNS servers added to the built-in benchmark list since these
+        // settings were saved.
+        self.quality.dns.migrate();
         self
     }
 

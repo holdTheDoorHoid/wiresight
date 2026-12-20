@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod connections;
+pub mod dns_tools;
 pub mod firewall;
 pub mod internet;
 pub mod network;

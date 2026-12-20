@@ -9,6 +9,12 @@
 //!   rights needed).
 //! - [`dns`]: DNS packets built and parsed here, and the resolver
 //!   benchmark.
+//! - [`catalog`]: well-known public resolvers and authoritative DNS
+//!   providers.
+//! - [`dnscheck`]: the on-demand DNS check (with dnscheck.tools' test
+//!   server), [`encrypted`]: DNS over TLS and HTTPS checks, and
+//!   [`authoritative`]: the provider speed test; both run as
+//!   [`tools::Job`]s.
 //! - [`speed`]: HTTPS download and upload test with latency under load.
 //! - [`history`]: results on disk, append-only with retention and a size
 //!   cap.
@@ -18,8 +24,12 @@
 //! - [`service`]: the background thread that ties it together.
 
 pub mod analysis;
+pub mod authoritative;
+pub mod catalog;
 mod config;
 pub mod dns;
+pub mod dnscheck;
+pub mod encrypted;
 pub mod history;
 pub mod probe;
 #[cfg(test)]
@@ -29,10 +39,11 @@ mod service;
 pub mod speed;
 pub mod stats;
 pub mod time;
+pub mod tools;
 
 pub use config::{
-    ActiveHours, Config, DnsConfig, LatencyConfig, PathConfig, Plan, Resolver, SpeedConfig,
-    SpeedServer, Target, TargetKind,
+    ActiveHours, Config, DnsConfig, LatencyConfig, MAX_RESOLVERS, PathConfig, Plan,
+    RESOLVER_LIST_VERSION, Resolver, SpeedConfig, SpeedServer, Target, TargetKind,
 };
 pub use history::{
     DnsRecord, Hop, HopRole, LatencyRecord, PathRecord, Record, ResolverResult, Role, SpeedRecord,
