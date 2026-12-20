@@ -1,0 +1,135 @@
+# Feature comparison: GlassWire, Portmaster and Wiresight
+
+A feature-by-feature check of Wiresight against GlassWire (free and paid
+tiers) and Safing Portmaster (Free, Plus and Pro). Sources read in December
+2026: glasswire.com features, pricing, premium-features, user guide, FAQ and
+Android pages; safing.io features, pricing and SPN pages; the Portmaster
+GitHub README and intel-data lists; docs.safing.io settings, privacy filter,
+secure DNS, network rating and API pages; and wiki.safing.io.
+
+Status key:
+
+- **Have**: Wiresight already does this, or more.
+- **Built**: added in this round.
+- **Partial**: some of it, with what is missing noted.
+- **Not planned**: left out on purpose, with the reason.
+
+## GlassWire
+
+### Graph and usage
+
+| Feature (tier) | Wiresight | Notes |
+| --- | --- | --- |
+| Live graph of incoming and outgoing traffic (Free) | Have | Overview and Traffic pages. |
+| Click the graph to see the apps and hosts at that moment (Free) | Built | Click to pin a moment; top programs and hosts for that minute. |
+| Graph views: All, Apps, Traffic type, Publishers (Free) | Built | Usage breakdowns by program, host, country, service (port) and publisher. |
+| Time ranges 5 min to a month, zoom sliders (Free) | Partial | 1 minute to 7 days now, plus 30 days. No drag-zoom sliders. |
+| Alert markers on the graph timeline (Free) | Built | |
+| Idle periods shaded on the graph (Free) | Built | |
+| Pause the graph (Free) | Have | |
+| Snapshot of the graph (Free) | Built | Saves a PNG of the window to Pictures. No social-media sharing (local only). |
+| Network time machine: when a program first went online, which hosts (Free) | Have | Usage history and first-seen times; connection history adds every connection. |
+| History: 24 hours free, unlimited paid | Have | 0 to 90 days for usage; connection history has its own retention. |
+| Usage by apps, hosts, traffic type, countries (Free) | Built | |
+| Usage: local, internet or both filter (Free) | Built | |
+| Usage: day, week or month picker (Free) | Built | |
+| Export usage as CSV (Premium) | Have | |
+| Interactive world map (Premium) | Partial | Countries table and connection lines need map outlines; see "Open questions". |
+| Bytes or bits per second (Free) | Built | |
+| Host lookup ("search online") (Free) | Have | Built in: address databases and RDAP, without sending to a third-party site. |
+| Country flags on hosts (Free) | Partial | Country codes; Windows' fonts do not draw flag emoji. |
+
+### Firewall
+
+| Feature (tier) | Wiresight | Notes |
+| --- | --- | --- |
+| Click to block (Premium) | Have | Normal mode plus right-click Block anywhere. |
+| Ask to connect (Premium) | Built | A pop-up asks Allow, Block or Local network only when a new program connects; times out to the mode's default. |
+| Lockdown / Block all (Premium) | Have | Both, with safe Windows exceptions. |
+| Firewall profiles: home, work, public (Premium) | Built | Rule sets per profile, switched by hand or automatically by network. |
+| Separate inbound and outbound control per app (Premium) | Have | Rule direction: out, in or both. |
+| Bulk select and apply (Free) | Built | |
+| Automatic cleanup of rules for uninstalled or inactive apps (Free) | Built | |
+| Turn firewall control off and back on, keeping rules (Free) | Built | |
+| VirusTotal on the firewall list (Free) | Have | |
+| Suspicious hosts list (Free) | Have | Five threat lists, opt-in, plus a local custom list. |
+
+### Alerts and security monitors
+
+| Feature (tier) | Wiresight | Notes |
+| --- | --- | --- |
+| First network activity (Free) | Have | |
+| Suspicious hosts (Free) | Have | Threat list match. |
+| Network scanner, new device (Premium) | Have | Also open ports, maker and device type. |
+| Device list change, device on or offline (Premium) | Built | Offline and back-online alerts. |
+| ARP spoofing (Premium) | Have | Router hardware address change. |
+| WiFi evil twin (Premium) | Built | Same network name with weaker security, or your network losing its password. |
+| System file monitor (Premium) | Built | hosts, networks, services, protocol and lmhosts files. |
+| Application info monitor (Premium) | Built | A known program's file, signer or version changes. |
+| Proxy settings monitor (Premium) | Built | Per-user and WinHTTP proxy, and auto-config URL. |
+| DNS server settings monitor (Premium) | Built | |
+| Internet access monitor (Premium) | Have | Outage alerts with home, provider or DNS cause. |
+| RDP connection detection (Premium) | Built | Alert rule; the warning sign already existed. |
+| While you were away summary (Premium) | Built | |
+| Security setting monitor (Free) | Built | Settings and rules files changed by another program. |
+| Bandwidth average monitor (Free) | Have | Rate and volume rules per program or whole PC. |
+| VirusTotal results (Free) | Have | |
+| Alert history, unread count, mark all as read (Free) | Have | |
+| Desktop alerts (Free) | Have | Own corner pop-ups or Windows notifications. |
+| Send alerts to the Windows Event Log (Free) | Built | |
+| Snooze alerts for 24 hours (Free) | Built | 1 hour, 8 hours or 24 hours. |
+| Remote GlassWire connections alert | Not planned | No remote access to watch; see below. |
+
+### Other
+
+| Feature (tier) | Wiresight | Notes |
+| --- | --- | --- |
+| Data plan: warn before a data limit (Free) | Built | Limit per day, week or month, start day, warnings at chosen percentages. |
+| CPU, memory, disk per program (Free) | Have | |
+| GPU per program, per-core CPU, memory commit, disk queue (Free) | Built | |
+| Incognito, whole app or per program (Free) | Built | Stops recording history; live view still works. |
+| Mini viewer, always-on-top graph (Premium) | Built | |
+| Skins and themes, graph colours (Premium) | Built | Indigo, Dark and Light, with your own in and out colours. |
+| Run at startup, tray icon (Free) | Built | Tray menu: open, snooze, incognito, mini viewer, quit. Closing can hide to the tray. |
+| Use system time format (Free) | Have | Times follow Windows' clock. |
+| Clear history (Free) | Have | |
+| Admin password for settings (Free) | Not planned | A password inside the app is easy to bypass; firewall changes already need Windows administrator rights. |
+| Remote server monitoring (Free 1, Premium unlimited) | Not planned | It needs a listening port and a password; Wiresight never listens on the network. A read-only design could come later. |
+| Languages | Not planned | English only for now. |
+| Android app | Not planned | Windows only. |
+
+## Portmaster
+
+| Feature (tier) | Wiresight | Notes |
+| --- | --- | --- |
+| Network monitor, every connection with its app (Free) | Have | |
+| Network history, searchable, kept 30 days (Plus) | Built | Connection history: every connection with program, address, name, port, traffic and firewall verdict; searchable by date and text. |
+| Bandwidth per app and connection (Plus) | Have | |
+| Weekly reports (Plus) | Built | Reports page for any week, saved as HTML. |
+| Default action per app: allow, block or prompt (Free) | Built | Per-program settings, and Ask to connect. |
+| Force block internet, LAN, localhost, incoming per app (Free) | Built | Per-program switches that become rules. |
+| Force block P2P (connections without a DNS name) (Free) | Partial | Shown as a warning sign; not enforced, because Windows does not tell a firewall which name a connection used. |
+| Rules by address, network, scope, port, protocol (Free) | Have | |
+| Rules by domain, with wildcards (Free) | Built | Names are matched through this PC's DNS cache and kept up to date. |
+| Rules by country, continent and AS number (Free) | Built | Expanded to address ranges from the address databases. |
+| Rules by filter list (Free) | Have | Threat lists, per list. |
+| Filter lists: ads, trackers, telemetry, malware, phishing (Free) | Partial | Address lists can block; name lists mark and alert. Blocking by name needs a DNS resolver in Wiresight; see below. |
+| Custom filter list file (Free) | Built | Local file of addresses, networks, names, countries and AS numbers. |
+| Domain heuristics (random-looking names) (Free) | Built | Warning sign. |
+| Secure DNS (DNS over TLS) for the whole system (Free) | Partial | The Internet page tests DNS servers; Wiresight does not run a resolver. Windows 11 has encrypted DNS built in. |
+| CNAME and rebinding checks, block secure-DNS bypass | Not planned | Needs Wiresight to be the system's DNS resolver. |
+| Prompt timeout (Free) | Built | |
+| Desktop notifications (Free) | Have | |
+| Export and import of settings and rules (Free) | Built | |
+| Network rating by environment (Free) | Built | As firewall profiles switched by network. |
+| Local API, API keys, Prometheus metrics | Not planned | Wiresight opens no ports; the command line has `--json`. |
+| SPN, split tunnelling (Pro) | Not planned | A paid anonymising network, not a monitor or firewall. |
+| Linux | Not planned | Windows only. |
+
+## Open questions
+
+- **World map**: drawing country outlines needs map data. Natural Earth's
+  public-domain outlines would do, at about 100 KB; adding them needs a
+  one-off download during development.
+- **Blocking by name (ads, trackers)**: needs a local DNS resolver, which is
+  a large and security-sensitive piece. Worth its own design.
