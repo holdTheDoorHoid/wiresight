@@ -16,6 +16,7 @@ pub mod audit;
 pub mod banner;
 pub mod cert;
 pub mod classify;
+pub mod computer;
 pub mod device_api;
 mod engine;
 pub mod favicon;
@@ -26,12 +27,15 @@ pub mod lookup;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
+pub mod osguess;
 pub mod oui;
 pub mod passive;
 mod pool;
 pub mod portscan;
+pub mod protocols;
 mod schedule;
 pub mod services;
+pub mod snmp;
 pub mod ssdp;
 pub mod store;
 mod sweep;
@@ -157,6 +161,9 @@ pub struct Config {
     pub identity: identity::IdentityConfig,
     /// Web pages, certificates, and asking smart devices about themselves.
     pub ask: device_api::AskConfig,
+    /// Computer details (SMB, SSH, Remote Desktop, SNMP) and the
+    /// operating system guess.
+    pub computer: computer::ComputerConfig,
 }
 
 impl Default for Config {
@@ -194,6 +201,7 @@ impl Default for Config {
             listen: ListenConfig::default(),
             identity: identity::IdentityConfig::default(),
             ask: device_api::AskConfig::default(),
+            computer: computer::ComputerConfig::default(),
         }
     }
 }

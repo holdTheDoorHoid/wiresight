@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use wiresight_core::Severity;
 
 use super::banner::PortDetail;
+use super::computer::ComputerDetails;
 use super::device_api::DeviceFacts;
 use super::identity::{self, Identity, NameSource, Strictness};
 use super::mdns::MdnsFacts;
@@ -287,6 +288,8 @@ pub struct Device {
     pub ident: Identity,
     /// What it said when asked directly (smart-device information pages).
     pub asked: DeviceFacts,
+    /// What it said about itself over SMB, SSH, Remote Desktop and SNMP.
+    pub computer: ComputerDetails,
 }
 
 impl Device {
@@ -397,6 +400,7 @@ impl Device {
         self.sources.extend(other.sources);
         self.ident.absorb(other.ident);
         self.asked.absorb(other.asked);
+        self.computer.absorb(other.computer);
         self.presence.extend(other.presence);
         merge_sessions(&mut self.presence);
         if self.presence.len() > MAX_SESSIONS {

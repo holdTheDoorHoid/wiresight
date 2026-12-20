@@ -719,6 +719,9 @@ pub fn classify(device: &Device, vendor: Option<&str>) -> Guess {
         s.add(kind, weight, reason);
     }
     name_clues(device, &mut s);
+    for (kind, weight, reason) in super::osguess::kind_clues(device) {
+        s.add(kind, weight, reason);
+    }
     if device.netbios_name.is_some() {
         s.add(
             DeviceKind::WindowsPc,

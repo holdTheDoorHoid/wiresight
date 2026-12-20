@@ -2,6 +2,7 @@
 //! PC and on those devices.
 
 mod asked;
+mod computer;
 mod identity;
 
 use std::cmp::Ordering;
@@ -1146,6 +1147,7 @@ impl App {
                 ui.add_space(10.0);
 
                 self.identity_detail(ui, view, entry);
+                computer::computer_detail(ui, entry, now);
 
                 widgets::caption(ui, "What it is");
                 ui.label(entry.guess.describe());
@@ -1883,6 +1885,7 @@ impl App {
             config.auto != AutoMode::Off,
         );
         identity::identity_settings(ui, &mut config.identity);
+        computer::computer_settings(ui, &mut config.computer);
 
         sub(ui, "Scan intensity");
         for intensity in Intensity::ALL {
