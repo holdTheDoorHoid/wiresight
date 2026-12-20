@@ -93,7 +93,7 @@ impl App {
         }
     }
 
-    /// The Threat lists tab.
+    /// Lists, on the Threat lists tab.
     pub(super) fn firewall_threats(&mut self, ui: &mut Ui) {
         let now = App::wall_clock();
         let mut update = None;

@@ -427,7 +427,8 @@ impl App {
         });
     }
 
-    /// The Decisions tab: auto-block decisions and the engine link.
+    /// Decisions, on the Threat lists tab: auto-block decisions and the
+    /// engine link.
     pub(super) fn firewall_decisions(&mut self, ui: &mut Ui) {
         let now = App::wall_clock();
         let settings = self.prefs.firewall.crowdsec.clone();

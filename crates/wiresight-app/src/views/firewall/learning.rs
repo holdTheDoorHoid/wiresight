@@ -108,12 +108,15 @@ impl App {
         if let Some(lockdown) = stop {
             fw.stop_learning(lockdown);
             page.review_since = learning.map(|l| l.since);
+            // Show the learned rules for review.
+            page.tab = Tab::Blocked;
+            page.blocked_part = BlockedPart::Learned;
             page.loaded = None;
         }
     }
 
-    /// The Learned tab: rules from learning and profiles, and the profiles
-    /// that can be added.
+    /// Learned & profiles, on the Blocked tab: rules from learning and
+    /// profiles, and the profiles that can be added.
     pub(super) fn firewall_learned(&mut self, ui: &mut Ui) {
         let now = App::wall_clock();
         let file = self.firewall_page.file.clone();
