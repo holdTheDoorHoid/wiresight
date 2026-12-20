@@ -194,6 +194,21 @@ fn findings(result: &CheckResult) -> Vec<Finding> {
              names get no protection from forgery. Public resolvers such as Cloudflare, Google \
              and Quad9 do check.",
         )
+    } else if summaries
+        .iter()
+        .all(|s| matches!(s, Dnssec::Validates | Dnssec::Unmarked))
+    {
+        finding(
+            "DNSSEC",
+            Tone::Good,
+            "Forged answers are refused",
+            format!(
+                "Badly signed answers never reach you, but good answers arrive without the \
+                 \"checked\" (AD) mark: your router most likely forwards to a server that \
+                 checks, and drops the mark on the way. Programs that rely on the mark cannot \
+                 tell.{note}"
+            ),
+        )
     } else if summaries.contains(&Dnssec::Partial) {
         finding(
             "DNSSEC",
@@ -672,12 +687,7 @@ impl App {
                                     ServerKind::Local => "A server on your own network.",
                                     ServerKind::Public => "A server on the internet.",
                                 });
-                            ui.label(
-                                server
-                                    .provider
-                                    .as_deref()
-                                    .map_or_else(dash, |p| RichText::new(p)),
-                            );
+                            ui.label(server.provider.as_deref().map_or_else(dash, RichText::new));
                             ui.end_row();
                         }
                     }
@@ -913,6 +923,7 @@ fn check_dnssec(ui: &mut Ui, result: &CheckResult) {
                     .unwrap_or_default(),
                 match server.dnssec_summary() {
                     Dnssec::Validates => "authenticated",
+                    Dnssec::Unmarked => "forged answers refused, AD flag lost",
                     Dnssec::Partial => "partly authenticated",
                     Dnssec::No => "not authenticated",
                     Dnssec::Unknown => "unknown",
@@ -1014,6 +1025,7 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                         );
                         row(ui, "DNSSEC", "", &|s| match s.dnssec_summary() {
                             Dnssec::Validates => RichText::new("checks").color(theme::OK),
+                            Dnssec::Unmarked => RichText::new("refuses forgeries").color(theme::OK),
                             Dnssec::Partial => RichText::new("partly").color(theme::WARNING),
                             Dnssec::No => RichText::new("does not check").color(theme::ALERT),
                             Dnssec::Unknown => dash(),

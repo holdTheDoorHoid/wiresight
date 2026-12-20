@@ -333,6 +333,9 @@ impl DnssecCase {
 pub enum Dnssec {
     /// Refuses every badly signed answer and marks good ones as checked.
     Validates,
+    /// Refuses every badly signed answer but does not mark good ones as
+    /// checked: something upstream validates and the AD flag is lost.
+    Unmarked,
     /// Some cases pass and some fail.
     Partial,
     /// Returns badly signed answers: no validation.
@@ -446,12 +449,29 @@ impl ServerCheck {
             .map(DnssecCase::verdict)
             .filter(|v| *v != Verdict::Unknown)
             .collect();
+        // Forged answers refused, but good ones never marked: a forwarder
+        // (often a home router) that relies on a validating server and
+        // drops the AD flag on the way.
+        let cases = |valid: bool| -> Vec<Verdict> {
+            self.dnssec
+                .iter()
+                .filter(|c| c.alg != 18 && (c.case == SigCase::Valid) == valid)
+                .map(DnssecCase::verdict)
+                .filter(|v| *v != Verdict::Unknown)
+                .collect()
+        };
+        let (good, bad) = (cases(true), cases(false));
         if verdicts.is_empty() {
             Dnssec::Unknown
         } else if verdicts.iter().all(|v| *v == Verdict::Pass) {
             Dnssec::Validates
         } else if verdicts.iter().all(|v| *v == Verdict::Fail) {
             Dnssec::No
+        } else if !bad.is_empty()
+            && bad.iter().all(|v| *v == Verdict::Pass)
+            && good.iter().all(|v| *v == Verdict::Fail)
+        {
+            Dnssec::Unmarked
         } else {
             Dnssec::Partial
         }
@@ -769,11 +789,12 @@ fn check_server(
                 protected = Some(false);
                 detail = format!("{name} came back as {expect}");
             }
-            Some(r) if matches!(r.rcode, RCODE_NOERROR | RCODE_NXDOMAIN | dns::RCODE_REFUSED) => {
-                if protected.is_none() {
-                    protected = Some(true);
-                    detail = format!("{name} was blocked");
-                }
+            Some(r)
+                if protected.is_none()
+                    && matches!(r.rcode, RCODE_NOERROR | RCODE_NXDOMAIN | dns::RCODE_REFUSED) =>
+            {
+                protected = Some(true);
+                detail = format!("{name} was blocked");
             }
             _ => {}
         }
@@ -1176,6 +1197,12 @@ mod tests {
             }
         }
         assert_eq!(s.dnssec_summary(), Dnssec::Validates);
+        // A router that forwards to a validating server and drops AD.
+        let mut forwarder = s.clone();
+        for c in &mut forwarder.dnssec {
+            c.authentic = false;
+        }
+        assert_eq!(forwarder.dnssec_summary(), Dnssec::Unmarked);
         s.dnssec[1].rcode = Some(RCODE_NOERROR);
         assert_eq!(s.dnssec_summary(), Dnssec::Partial);
         for c in &mut s.dnssec {
@@ -1258,6 +1285,10 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let result = run(&params, 0, &cancel, &|_, _| {});
         println!("{result:#?}");
+        // Keep the result for a look at the interface, if asked to.
+        if let Some(dir) = std::env::var_os("WIRESIGHT_SAVE_DIR") {
+            result.save(std::path::Path::new(&dir));
+        }
         let cf = result
             .servers
             .iter()

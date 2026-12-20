@@ -93,6 +93,15 @@ pub(crate) struct Page {
     pub(crate) tools: crate::views::dns_tools::Tools,
 }
 
+/// For the screenshot tour: show the tab a step is named after.
+pub(crate) fn tour_tab(page: &mut Page, step: &str) {
+    page.tab = match step {
+        "internet-dnscheck" => Tab::DnsCheck,
+        "internet-providers" => Tab::Providers,
+        _ => Tab::Summary,
+    };
+}
+
 impl Page {
     pub(crate) fn new(ctx: &egui::Context, prefs: &crate::prefs::Prefs) -> Self {
         let ctx = ctx.clone();
@@ -2397,12 +2406,22 @@ fn resolver_editor(ui: &mut Ui, resolvers: &mut Vec<Resolver>, new: &mut (String
                 for (i, r) in resolvers.iter_mut().enumerate() {
                     ui.checkbox(&mut r.enabled, "");
                     ui.add_sized([140.0, 24.0], egui::TextEdit::singleline(&mut r.name));
-                    let valid = r.address.trim().parse::<std::net::IpAddr>().is_ok();
-                    ui.add(
+                    let ip = r.address.trim().parse::<std::net::IpAddr>().ok();
+                    let response = ui.add(
                         egui::TextEdit::singleline(&mut r.address)
                             .desired_width(220.0)
-                            .text_color_opt((!valid).then_some(theme::WARNING)),
+                            .text_color_opt(ip.is_none().then_some(theme::WARNING)),
                     );
+                    if let Some(known) = ip.and_then(quality::catalog::public_resolver) {
+                        let mut tip = known.note.to_owned();
+                        if let Some(doh) = known.doh {
+                            tip.push_str(&format!("\nDNS over HTTPS: {doh}"));
+                        }
+                        if let Some(dot) = known.dot {
+                            tip.push_str(&format!("\nDNS over TLS: {dot}"));
+                        }
+                        response.on_hover_text(tip.trim());
+                    }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }

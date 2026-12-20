@@ -178,7 +178,14 @@ cloud service behind it.
   history shows averages, how often you get your plan's speed, a weekday ×
   hour heatmap of slow times, and outages split into home network, provider
   or DNS problems. Off until you turn it on, with interval, active hours,
-  data budget and "wait while the PC is busy" settings.
+  data budget and "wait while the PC is busy" settings. The DNS benchmark
+  compares every public resolver DNSPerf ranks that works without an account.
+  On request, a **DNS check** (using dnscheck.tools' public test server) shows
+  who really looks names up for you and where, DNSSEC validation per
+  algorithm, IPv6, client-subnet leaks, EDNS size, TCP fallback, redirected
+  typos, rebinding protection, random ports and IDs, and DNS over TLS and
+  HTTPS; and a **DNS providers** test ranks 37 authoritative DNS providers by
+  how fast and reliably their nameservers answer this PC.
 - **Address information** – country, city, network owner and AS number for
   remote addresses, from free DB-IP databases kept on this PC, and
   registration details (organisation, abuse contact, address block, dates)
@@ -212,7 +219,9 @@ works and the app offers to restart as administrator.
     one from `data.iana.org`.
   - Internet tests: pings and DNS queries to the servers listed in Settings,
     and speed tests to `speed.cloudflare.com` or a server you choose, within
-    a monthly data budget.
+    a monthly data budget. The DNS check (test names under `dnscheck.tools`)
+    and the DNS providers test (queries to each provider's nameservers) run
+    only when you press their button.
   - Network: active scans reach only private addresses on your own
     networks. The optional maker list comes from `standards-oui.ieee.org`,
     and can be kept up to date every 1 to 365 days once downloaded.

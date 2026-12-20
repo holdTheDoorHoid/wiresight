@@ -336,6 +336,9 @@ mod tests {
                 r.error.as_deref().unwrap_or("")
             );
         }
+        if let Some(dir) = std::env::var_os("WIRESIGHT_SAVE_DIR") {
+            run.save(std::path::Path::new(&dir));
+        }
         let measured = run.results.iter().filter(|r| r.median_ms.is_some()).count();
         assert!(measured >= AUTH_PROVIDERS.len() * 3 / 4, "{measured}");
     }
