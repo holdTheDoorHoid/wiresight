@@ -23,12 +23,27 @@ cloud service behind it.
   *intermittent*, *spiky* (short bursts) or *quiet*. Also average and peak
   rate, share of all traffic, a trend chart, every remote address this PC
   talks to with its traffic, and per-adapter totals.
+  Usage can be broken down by program, host, country, service or publisher,
+  for internet or local traffic, a day, week or month at a time.
+- **Graph** – click a moment to see the busiest programs and hosts then;
+  alerts show as dots on the time line, idle stretches are shaded, and
+  *Save picture* saves it to Pictures. Choose graph colours, and bytes or
+  bits per second.
+- **Reports** – a week or a month at a glance: data per day, top programs,
+  hosts and countries, programs online for the first time, alerts, firewall
+  blocks, internet outages and new devices. *Save as HTML* writes a single
+  self-contained page.
+- **Data plan** – an allowance per day, week or month, with warnings at the
+  percentages you choose.
 - **Processes** – every running process, with columns you pick: publisher,
   CPU, memory, private bytes, threads, handles, disk read and write,
   download and upload rate, totals, connections, open ports, sockets, user,
   session, running time, hosted services, path and VirusTotal result. Click
   any heading to sort; right-click a row to copy or check it; *Copy as CSV*
-  exports what is shown.
+  exports what is shown. GPU use and GPU memory per program are columns too.
+- **System** – a tab on the Processes page with each processor core, memory
+  commit and the memory breakdown, disk activity and queues, and every
+  graphics engine.
 - **Process detail** – program file, Authenticode signature (embedded or
   Windows catalog), parent process, user, disk activity, traffic now and over
   time, hosted Windows services, SHA-256 fingerprint, and every socket the
@@ -37,6 +52,27 @@ cloud service behind it.
   PID, protocol, state, local and remote address and port, host name, reach
   (this PC, local network or internet), traffic rate and totals, age, hosted
   services, publisher and path. New connections are highlighted.
+  The *History* tab keeps every connection for 30 days (adjustable) and can
+  be searched by date, program, host, address, port or country.
+  The *Map* tab shows where connections go: countries shaded by traffic, a
+  dot per city, now or over the last day or week. Click a country for its
+  hosts and programs, or to make a rule blocking it. Country outlines are
+  Natural Earth's (public domain) and built in; placing addresses needs the
+  optional address databases.
+- **Tray and mini viewer** – a notification-area icon with Open, Snooze,
+  Incognito, Mini viewer and Quit; closing the window can keep Wiresight
+  running there, and it can start when you sign in to Windows (`--background`
+  starts it hidden). *Always run as administrator* asks Windows for those
+  rights whenever Wiresight opens; at sign-in it then starts with them
+  without asking, through a scheduled task named Wiresight that it sets up
+  the first time it runs as administrator. Keep Wiresight under Program Files
+  when using this, so nothing running as you can swap the program that gets
+  those rights. The mini viewer is a small traffic graph that stays on
+  top. *Incognito* stops recording history for everything or chosen programs.
+- **Program icons** – each program's own icon beside its name in every list,
+  table and pop-up, read from the program file itself (nothing is bundled or
+  downloaded). Programs without one get Windows' generic program icon, and the
+  service host its gears. Turn them off in Settings › Display.
 - **Pause** freezes the lists so they hold still while you read them.
 - **Alerts** – a list of what happened and when, driven by alert rules you
   set in Settings. A rule watches for one thing and decides what to do:
@@ -57,25 +93,83 @@ cloud service behind it.
   - a program listening on every network interface
   - an inbound remote desktop session
   - a running program whose file is gone from disk
+  - many random-looking host names (DNS tunnelling or generated domains)
   - VirusTotal detections
+- **Security monitors** – read-only watchers that raise alert rules when
+  something malware likes to change does change: the proxy settings, an
+  adapter's DNS servers, a known program's file (an update is a notice; a
+  lost or different signature is an alert), the hosts file and the other
+  files in `drivers\etc` (with the changed lines), a WiFi network imitating
+  yours, a Remote Desktop connection, and Wiresight's own settings file.
+  Devices on the Network page can be watched for going offline or coming
+  back. After you have been away (10 minutes by default, or while the PC is
+  locked) one pop-up sums up what happened. Pop-ups, notifications and
+  sounds can be snoozed for 1, 8 or 24 hours, and alerts can be written to
+  the Windows event log.
 - **Firewall** – block or allow programs, addresses, networks and ports, from
-  the Firewall page or by right-clicking a program or connection. Three
-  modes: *Normal* (everything allowed unless a rule blocks it), *Lockdown*
-  (programs must be allowed first; new ones are listed for you to allow,
-  with safe exceptions so Windows keeps working) and *Block all* (one click
-  disconnects, one click undoes it). Rules can last for good, for an hour,
+  the Firewall page or by right-clicking a program or connection. Four
+  modes: *Normal* (everything allowed unless a rule blocks it), *Ask to
+  connect* (a program without a rule is held back and a small card asks
+  Allow, Block, Local network only or Later; unanswered, it stays blocked),
+  *Lockdown* (programs must be allowed first; new ones are listed for you
+  to allow, with safe exceptions so Windows keeps working) and *Block all*
+  (one click disconnects, one click undoes it). *Pause firewall* takes
+  every Wiresight filter out of Windows and keeps the rules until you
+  resume. Rules can last for good, for an hour,
   until Windows restarts or until Wiresight closes, and each one reads as a
   sentence. More specific rules win, and the page shows the order and can
   test which rule would decide a connection. Blocked attempts are logged
   with "Allow this". *Remove all Wiresight rules*, or
-  `wiresight --firewall-off`, undoes everything.
+  `wiresight --firewall-off`, undoes everything. Also:
+  - *Learning mode*: for a time you choose, each program that goes online
+    gets an Allow rule, then lockdown can switch on. Learned rules are
+    marked and listed for review.
+  - *Profiles*: suggested rules for about 20 known programs (checked by
+    signer, not just file name) and Windows features such as network
+    discovery, Remote Desktop and the built-in VPN.
+  - *Local network only*: allow a program to reach your own network but not
+    the internet, from its right-click menu or with the address
+    `local network` in any rule.
+  - *Firewall profiles by network* (Home, Work, Public or your own): each
+    has its own mode, rules can belong to some profiles only, and a
+    profile can switch on by itself when you join a network you linked to
+    it (recognised by its name and router).
+  - *Program settings*: per program, a default (follow the mode, allow,
+    block or ask) and switches to block the internet, the local network,
+    this PC itself or incoming connections.
+  - Rules for a country, a continent, a network owner (AS number) or a
+    host name (`example.com`, `*.example.com`). Countries and owners are
+    turned into addresses with the address-lookup databases; host names
+    are matched through the Windows DNS cache, so only addresses the cache
+    has seen are covered.
+  - Bulk actions: tick rules, or lines of the blocked list, to allow,
+    block, change how long they last or delete them at once.
+  - Automatic cleanup of rules for programs that were deleted (on) or not
+    seen for a number of days (off).
+  - Export and import of rules, profiles, mode and settings as a JSON file;
+    an import shows what would change first.
+  - An optional block on about 300 ports known from old malware.
+  - Tamper checks: Wiresight's rules file is put back if another program
+    changes it, and changes to the Windows hosts file are reported (it is
+    only read, never changed).
+  - *Threat lists* (off until you turn one on): Spamhaus DROP, abuse.ch
+    Feodo Tracker, CINS Army, blocklist.de and StevenBlack's hosts list.
+    Connections to listed addresses or names are marked in a *Threat list*
+    column on the Connections page, can raise an alert, and (for address
+    lists) can be blocked by the firewall. *Your own list* works the same
+    way from a text file on this PC: addresses, networks, host names,
+    countries and AS numbers, with `#` comments; nothing is downloaded.
 - **Network** – the devices on your local network: address, name (from
   mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
-  the kind of device, and when it was first and last seen. Port scans of
+  the kind of device, and when it was first and last seen. A presence log
+  per device (kept across restarts with the device history) shows when it
+  was online over the last day or week, its recent sessions and its total
+  time online. Port scans of
   your own devices with service names and banners, an audit of the ports
   this PC leaves open with a plain-language risk note for each, and a list
   of changes such as a new device, a newly opened port, or the router's
-  hardware address changing (a sign of spoofing). Scans only reach private
+  hardware address changing (a sign of spoofing), filterable by device and
+  optionally with devices coming and going. Scans only reach private
   addresses on networks this PC is attached to.
 - **Internet** – scheduled tests of your connection: delay, jitter and loss
   to your router, your provider and public servers; the route out; which DNS
@@ -111,7 +205,8 @@ works and the app offers to restart as administrator.
   default and says in Settings what it sends and to whom:
   - VirusTotal: file hashes (SHA-256), with your own API key.
   - Address information: the DB-IP Lite databases are downloaded from
-    `download.db-ip.com` when you press Download, then used offline.
+    `download.db-ip.com` when you press Download, then used offline; an
+    optional check every 1 to 90 days fetches a newer monthly release.
     Registration lookups send an address to one of the five regional
     registries (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), after reading which
     one from `data.iana.org`.
@@ -119,7 +214,13 @@ works and the app offers to restart as administrator.
     and speed tests to `speed.cloudflare.com` or a server you choose, within
     a monthly data budget.
   - Network: active scans reach only private addresses on your own
-    networks. The optional maker list comes from `standards-oui.ieee.org`.
+    networks. The optional maker list comes from `standards-oui.ieee.org`,
+    and can be kept up to date every 1 to 365 days once downloaded.
+  - Threat lists: each list you turn on is downloaded from its publisher
+    and nowhere else (`www.spamhaus.org`, `feodotracker.abuse.ch`,
+    `cinsscore.com`, `lists.blocklist.de`, `raw.githubusercontent.com`),
+    no more often than the publisher allows. Your connections are checked
+    against the saved copy on this PC and never sent anywhere.
 - Host names come from this PC's own DNS cache and send nothing. Reverse DNS
   lookups, which do send a query per address, are an opt-in setting.
 - The API key is kept in the Windows Credential Manager, not in a file.
@@ -173,7 +274,11 @@ for monitoring.
   good" are kept by Windows after the app closes, so uninstalling should
   start with `wiresight --firewall-off`. Wiresight's Allow rules cannot
   override blocks set in Windows Defender Firewall. A rule on `svchost.exe`
-  covers every service it hosts.
+  covers every service it hosts. Learning mode watches open connections
+  every few seconds, so a program that connects and disconnects in between
+  can be missed; it then asks in lockdown as usual.
+- Threat lists are made by others and can be wrong. Blocking is capped at
+  40,000 address ranges, and host-name lists can only mark and alert.
 - The firewall, network scans and internet tests have been tested with unit
   tests and on one PC, not yet widely on real networks.
 - Traffic through a VPN is counted twice in the machine-wide rate: once on the
@@ -190,7 +295,7 @@ for monitoring.
    running the window as administrator, and "first time on the network"
    alerts.
 2. Firewall rules per Windows service and per Store app.
-3. Host names from DNS activity as it happens, and optional local blocklists.
+3. Host names from DNS activity as it happens.
 4. Process tree view.
 
 ## Related projects
@@ -201,6 +306,21 @@ cover parts of the same ground and are worth a look.
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE).
+
+### Data from other projects
+
+- The application profiles, Windows exceptions and malware port list in
+  `crates/wiresight-collect/src/firewall/profiles.rs` are adapted from
+  [TinyWall](https://github.com/pylorak/TinyWall) by Károly Pados,
+  licensed GPL-3.0. Wiresight's code is its own; only this data was
+  adapted, and it is marked in the source.
+- Threat lists are not included in Wiresight. When you turn one on, it is
+  downloaded from its publisher under the publisher's terms, which the
+  Firewall page shows with a link: the Spamhaus DROP list (© The Spamhaus
+  Project, free to use with credit), abuse.ch Feodo Tracker (CC0), the CINS
+  Army list by Sentinel IPS, blocklist.de, and StevenBlack/hosts (MIT, with
+  data from several sources under their own terms, some for non-commercial
+  use only).
 
 Wiresight is an independent project. It is not affiliated with or
 endorsed by GlassWire or its owners, and contains none of their code.

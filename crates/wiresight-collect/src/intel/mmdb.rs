@@ -12,6 +12,7 @@
 //! Files are not read into memory. Lookups read 4 KiB pages through a small
 //! cache, so a 120 MB database costs about 2 MB of memory.
 
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::IpAddr;
@@ -41,7 +42,7 @@ pub enum Error {
     Format(&'static str),
 }
 
-type Result<T> = std::result::Result<T, Error>;
+pub type Result<T> = std::result::Result<T, Error>;
 
 /// A decoded data value.
 #[derive(Debug, Clone, PartialEq)]
@@ -510,6 +511,87 @@ impl Reader {
         })
     }
 
+    /// Walk the whole search tree. Each record is passed to `classify` once
+    /// (records shared by many networks are not decoded again); every
+    /// network whose class is not 0 is passed to `found` with the class.
+    /// IPv4 networks come out as IPv4, also in IPv6 databases (the IPv4
+    /// aliases there are skipped). Stops with an error after `max_nodes`
+    /// nodes, so a hostile file cannot keep it busy for ever.
+    pub fn walk(
+        &mut self,
+        mut classify: impl FnMut(&Value) -> u64,
+        mut found: impl FnMut(u64, IpAddr, u8),
+        max_nodes: u64,
+    ) -> Result<()> {
+        let node_count = self.meta.node_count;
+        let v6 = self.meta.ip_version == 6;
+        let bits_total: u8 = if v6 { 128 } else { 32 };
+        let mut classes: HashMap<u32, u64> = HashMap::new();
+        // (node, depth, address bits so far, left-aligned in a u128)
+        let mut stack: Vec<(u32, u8, u128)> = vec![(0, 0, 0)];
+        let mut visited = 0u64;
+        while let Some((node, depth, bits)) = stack.pop() {
+            visited += 1;
+            if visited > max_nodes {
+                return Err(Error::Format("search tree too large"));
+            }
+            if v6 && node == self.ipv4_start.0 && depth != self.ipv4_start.1 && depth > 0 {
+                // ::ffff:0:0/96 and 2002::/16 lead back to the IPv4 part.
+                continue;
+            }
+            for side in 0..2u8 {
+                let child = self.record(node, side)?;
+                let depth = depth + 1;
+                if depth > bits_total {
+                    return Err(Error::Format("search tree deeper than an address"));
+                }
+                let bits = bits | (u128::from(side) << (128 - u32::from(depth)));
+                if child < node_count {
+                    stack.push((child, depth, bits));
+                    continue;
+                }
+                if child == node_count {
+                    continue;
+                }
+                let class = match classes.get(&child) {
+                    Some(c) => *c,
+                    None => {
+                        let offset = u64::from(child - node_count)
+                            .checked_sub(16)
+                            .ok_or(Error::Format("record points into the separator"))?;
+                        let at = self.data_start + offset;
+                        if at >= self.data_end {
+                            return Err(Error::Format("record points outside the data"));
+                        }
+                        let (value, _) = Decoder {
+                            storage: &mut self.storage,
+                            base: self.data_start,
+                            end: self.data_end,
+                            values: 0,
+                        }
+                        .decode(at, 0)?;
+                        let c = classify(&value);
+                        classes.insert(child, c);
+                        c
+                    }
+                };
+                if class == 0 {
+                    continue;
+                }
+                if !v6 {
+                    let addr = u32::try_from(bits >> 96).unwrap_or(0);
+                    found(class, IpAddr::V4(addr.into()), depth);
+                } else if bits >> 32 == 0 && depth >= 96 {
+                    let addr = u32::try_from(bits & u128::from(u32::MAX)).unwrap_or(0);
+                    found(class, IpAddr::V4(addr.into()), depth - 96);
+                } else if depth >= 96 || bits >> (128 - u32::from(depth.min(96))) != 0 {
+                    found(class, IpAddr::V6(bits.into()), depth);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The record for `ip` and the length of the network prefix it was
     /// found under, or `None` if the database has nothing for it.
     pub fn lookup(&mut self, ip: IpAddr) -> Result<Option<(Value, u8)>> {
@@ -799,6 +881,52 @@ mod tests {
             record_size,
             "Test-City",
         )
+    }
+
+    #[test]
+    fn walks_every_network() {
+        for size in [24, 28, 32] {
+            let mut db = Reader::from_bytes(build(
+                &[
+                    ("1.2.3.0/24", city("AU", "Australia")),
+                    ("1.2.4.0/24", city("AU", "Australia")),
+                    ("8.8.0.0/16", city("US", "United States")),
+                    ("2a01:4f8::/32", city("DE", "Germany")),
+                    ("2a01:4f9::/32", city("AU", "Australia")),
+                ],
+                size,
+                "Test-City",
+            ))
+            .expect("open");
+            let mut found = Vec::new();
+            let mut decoded = 0;
+            db.walk(
+                |v| {
+                    decoded += 1;
+                    match v.path(&["country", "iso_code"]).and_then(Value::as_str) {
+                        Some("AU") => 1,
+                        Some("DE") => 2,
+                        _ => 0,
+                    }
+                },
+                |class, ip, prefix| found.push((class, format!("{ip}/{prefix}"))),
+                1_000_000,
+            )
+            .expect("walk");
+            found.sort();
+            assert_eq!(
+                found,
+                vec![
+                    (1, "1.2.3.0/24".to_owned()),
+                    (1, "1.2.4.0/24".to_owned()),
+                    (1, "2a01:4f9::/32".to_owned()),
+                    (2, "2a01:4f8::/32".to_owned()),
+                ]
+            );
+            assert_eq!(decoded, 5);
+            // A node budget stops the walk.
+            assert!(db.walk(|_| 1, |_, _, _| {}, 10).is_err());
+        }
     }
 
     #[test]

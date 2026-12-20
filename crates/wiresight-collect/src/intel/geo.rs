@@ -220,8 +220,12 @@ pub struct Installed {
 pub(crate) struct Manifest {
     pub city: Option<Installed>,
     pub asn: Option<Installed>,
-    /// Last time a monthly update was tried.
+    /// Last time Wiresight checked for newer releases.
     pub last_update_check: u64,
+    /// That check could not finish (no connection, server error…).
+    pub last_check_failed: bool,
+    /// What the last check found, in plain words.
+    pub last_check_note: String,
 }
 
 impl Manifest {
@@ -392,11 +396,53 @@ pub(crate) fn download(
     now: u64,
     progress: Arc<Progress>,
 ) -> Result<(PathBuf, String), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder: {e}"))?;
-    let agent = agent();
+    fetch(kind, dir, now, progress, None)?
+        .ok_or_else(|| "No recent release was found on db-ip.com.".to_owned())
+}
+
+/// As [`download`], but only a release newer than `installed` (such as
+/// "2026-11"). `Ok(None)` when there is none yet.
+pub(crate) fn download_newer(
+    kind: DbKind,
+    dir: &Path,
+    now: u64,
+    progress: Arc<Progress>,
+    installed: &str,
+) -> Result<Option<(PathBuf, String)>, String> {
+    fetch(kind, dir, now, progress, Some(installed))
+}
+
+/// Release months worth trying at `now`, newest first, skipping any not
+/// newer than `newer_than`.
+pub(crate) fn candidate_releases(now: u64, newer_than: Option<&str>) -> Vec<(i64, u32)> {
     let (mut year, mut month) = year_month(now);
+    let mut out = Vec::new();
     // A new month's file appears on its first day or two; fall back.
     for _ in 0..2 {
+        let text = format!("{year:04}-{month:02}");
+        if newer_than.is_some_and(|old| text.as_str() <= old) {
+            break;
+        }
+        out.push((year, month));
+        (year, month) = previous_month(year, month);
+    }
+    out
+}
+
+fn fetch(
+    kind: DbKind,
+    dir: &Path,
+    now: u64,
+    progress: Arc<Progress>,
+    newer_than: Option<&str>,
+) -> Result<Option<(PathBuf, String)>, String> {
+    let candidates = candidate_releases(now, newer_than);
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    std::fs::create_dir_all(dir).map_err(|e| format!("Could not create the folder: {e}"))?;
+    let agent = agent();
+    for (year, month) in candidates {
         let url = kind.url(year, month);
         let mut response = agent
             .get(&url)
@@ -427,13 +473,17 @@ pub(crate) fn download(
                     let _ = std::fs::remove_file(&temp);
                     return Err(e);
                 }
-                return Ok((temp, format!("{year:04}-{month:02}")));
+                return Ok(Some((temp, format!("{year:04}-{month:02}"))));
             }
-            404 => (year, month) = previous_month(year, month),
+            404 => {}
             code => return Err(format!("{DOWNLOAD_HOST} answered with HTTP {code}.")),
         }
     }
-    Err("No recent release was found on db-ip.com.".into())
+    match newer_than {
+        // The month after the installed one is not out yet.
+        Some(_) => Ok(None),
+        None => Err("No recent release was found on db-ip.com.".into()),
+    }
 }
 
 #[cfg(test)]
@@ -460,6 +510,23 @@ mod tests {
         assert_eq!(date_text(1_766_102_400), "2025-12-19");
         assert_eq!(date_text(951_782_400), "2000-02-29");
         assert_eq!(year_month(1_798_675_200), (2026, 12));
+    }
+
+    #[test]
+    fn only_newer_releases_are_tried() {
+        let december = 1_798_675_200 - 20 * 86_400;
+        assert_eq!(candidate_releases(december, None), [(2026, 12), (2026, 11)]);
+        // November installed: only December could be newer.
+        assert_eq!(candidate_releases(december, Some("2026-11")), [(2026, 12)]);
+        // Already the latest: nothing to fetch, no request made.
+        assert!(candidate_releases(december, Some("2026-12")).is_empty());
+        assert_eq!(
+            candidate_releases(december, Some("2026-09")),
+            [(2026, 12), (2026, 11)]
+        );
+        // January falls back to the previous year's December.
+        let january = 1_798_675_200 + 5 * 86_400;
+        assert_eq!(candidate_releases(january, None), [(2027, 1), (2026, 12)]);
     }
 
     #[test]

@@ -44,7 +44,9 @@ pub(crate) fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Section {
     #[default]
+    General,
     Display,
+    DataPlan,
     VirusTotal,
     Traffic,
     Firewall,
@@ -56,8 +58,10 @@ pub(crate) enum Section {
 }
 
 impl Section {
-    const ALL: [Section; 9] = [
+    const ALL: [Section; 11] = [
+        Section::General,
         Section::Display,
+        Section::DataPlan,
         Section::VirusTotal,
         Section::Traffic,
         Section::Firewall,
@@ -70,7 +74,9 @@ impl Section {
 
     fn label(self) -> &'static str {
         match self {
+            Section::General => "General",
             Section::Display => "Display",
+            Section::DataPlan => "Data plan",
             Section::VirusTotal => "VirusTotal",
             Section::Traffic => "Traffic & history",
             Section::Firewall => "Firewall",
@@ -111,7 +117,9 @@ impl App {
                 card(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     match section {
+                        Section::General => self.general_settings(ui),
                         Section::Display => self.display_settings(ui),
+                        Section::DataPlan => self.data_plan_settings(ui),
                         Section::VirusTotal => {
                             self.virustotal_key(ui);
                             ui.add_space(12.0);
@@ -396,6 +404,7 @@ impl App {
             self.notify("Usage history cleared");
         }
 
+        self.connection_history_settings(ui);
         sub(ui, "Host names");
         ui.label(widgets::small(
             "Names shown for remote addresses in Connections and Traffic.",
@@ -416,6 +425,43 @@ impl App {
 
     fn display_settings(&mut self, ui: &mut Ui) {
         section(ui, "Display", "");
+        sub(ui, "Graph colours and units");
+        let appearance = &mut self.prefs.appearance;
+        field(ui, "Incoming and outgoing", |ui| {
+            egui::ComboBox::from_id_salt("graph-colours")
+                .selected_text(appearance.graph.label())
+                .show_ui(ui, |ui| {
+                    for choice in crate::theme::GraphColors::ALL {
+                        ui.horizontal(|ui| {
+                            let (down, up) =
+                                choice.colors((appearance.custom_down, appearance.custom_up));
+                            crate::views::shell::swatch(ui, down, up);
+                            ui.selectable_value(&mut appearance.graph, choice, choice.label());
+                        });
+                    }
+                });
+            let (down, up) = appearance
+                .graph
+                .colors((appearance.custom_down, appearance.custom_up));
+            crate::views::shell::swatch(ui, down, up);
+        });
+        if appearance.graph == crate::theme::GraphColors::Custom {
+            field(ui, "Incoming", |ui| {
+                crate::views::shell::color_edit(ui, &mut appearance.custom_down);
+            });
+            field(ui, "Outgoing", |ui| {
+                crate::views::shell::color_edit(ui, &mut appearance.custom_up);
+            });
+        }
+        field(ui, "Speeds in", |ui| {
+            ui.radio_value(&mut appearance.bits, false, "Bytes per second (MB/s)");
+            ui.radio_value(&mut appearance.bits, true, "Bits per second (Mbit/s)");
+        });
+        ui.checkbox(&mut appearance.program_icons, "Show program icons")
+            .on_hover_text(
+                "Show each program's own icon beside its name, read from the program file.",
+            );
+
         sub(ui, "Overview cards");
         let overview = &mut self.prefs.overview;
         ui.columns(2, |columns| {

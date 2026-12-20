@@ -2,10 +2,13 @@
 //! steady hogs versus short bursts, who they talk to, and per adapter.
 
 use std::cmp::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
-use wiresight_collect::UsageRow;
+use wiresight_collect::reports::{Period, PeriodKind};
+use wiresight_collect::{Breakdown, BreakdownRow, ReachFilter, UsageRow};
 use wiresight_core::{AddrScope, Snapshot};
 
 use crate::app::App;
@@ -15,12 +18,125 @@ use crate::prefs::UsageWindow;
 use crate::theme::{self, FAINT, MUTED};
 use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
-use crate::widgets::{self, card};
+use crate::widgets::{self, Program, card};
 
 /// Most rows the usage table shows.
 const USAGE_ROWS: usize = 200;
 /// Most rows the remote host table shows.
 const HOST_ROWS: usize = 60;
+/// How often usage for a chosen range or breakdown is recalculated.
+const RANGE_EVERY: Duration = Duration::from_secs(5);
+
+/// The time a usage figure covers: one of the recent windows, or a
+/// calendar day, week or month.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Span {
+    Window(UsageWindow),
+    Period(Period),
+}
+
+/// Rows worked out for a key, and when.
+type Cached<K, R> = (K, Instant, Arc<Vec<R>>);
+
+/// State of the usage card on the Traffic page.
+#[derive(Debug, Default)]
+pub(crate) struct UsagePage {
+    pub breakdown: Breakdown,
+    pub reach: ReachFilter,
+    /// A calendar day, week or month instead of a recent window.
+    pub period: Option<Period>,
+    sort: Option<(BreakCol, bool)>,
+    rows: Option<Cached<(Span, ReachFilter), UsageRow>>,
+    groups: Option<Cached<(Span, ReachFilter, Breakdown), BreakdownRow>>,
+}
+
+/// Columns of the host, country, service and publisher tables.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BreakCol {
+    Name,
+    Detail,
+    Count,
+    Programs,
+    Down,
+    Up,
+    Total,
+    Share,
+}
+
+impl TableColumn for BreakCol {
+    const ALL: &'static [BreakCol] = &[
+        BreakCol::Name,
+        BreakCol::Detail,
+        BreakCol::Count,
+        BreakCol::Programs,
+        BreakCol::Down,
+        BreakCol::Up,
+        BreakCol::Total,
+        BreakCol::Share,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            BreakCol::Name => "Name",
+            BreakCol::Detail => "Details",
+            BreakCol::Count => "Count",
+            BreakCol::Programs => "Programs",
+            BreakCol::Down => "Downloaded",
+            BreakCol::Up => "Uploaded",
+            BreakCol::Total => "Total",
+            BreakCol::Share => "Share",
+        }
+    }
+
+    fn describe(self) -> &'static str {
+        match self {
+            BreakCol::Name => "Host name, country, service or publisher",
+            BreakCol::Detail => "Addresses, port, or the programs signed",
+            BreakCol::Count => "Different remote addresses; for publishers, programs",
+            BreakCol::Programs => "Programs that moved this data",
+            BreakCol::Down => "Downloaded in the period",
+            BreakCol::Up => "Uploaded in the period",
+            BreakCol::Total => "Downloaded plus uploaded in the period",
+            BreakCol::Share => "Share of all traffic in this table",
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            BreakCol::Name => 200.0,
+            BreakCol::Detail => 200.0,
+            BreakCol::Count => 60.0,
+            BreakCol::Programs => 180.0,
+            BreakCol::Share => 64.0,
+            _ => 90.0,
+        }
+    }
+
+    fn numeric(self) -> bool {
+        !matches!(self, BreakCol::Name | BreakCol::Detail | BreakCol::Programs)
+    }
+}
+
+fn break_compare(a: &BreakdownRow, b: &BreakdownRow, col: BreakCol) -> Ordering {
+    match col {
+        BreakCol::Name => text_cmp(&a.label, &b.label),
+        BreakCol::Detail => text_cmp(&a.detail, &b.detail),
+        BreakCol::Count => a.count.cmp(&b.count),
+        BreakCol::Programs => text_cmp(&a.programs.join(", "), &b.programs.join(", ")),
+        BreakCol::Down => a.total_down.cmp(&b.total_down),
+        BreakCol::Up => a.total_up.cmp(&b.total_up),
+        BreakCol::Total => a.total().cmp(&b.total()),
+        BreakCol::Share => a.share.total_cmp(&b.share),
+    }
+}
+
+/// The start and end of a span at `now`.
+fn bounds(span: Span, now: u64) -> (u64, u64) {
+    match span {
+        Span::Window(w) => (now.saturating_sub(w.seconds()), now),
+        Span::Period(p) => (p.start, p.end),
+    }
+}
 
 /// A program's traffic right now.
 pub(crate) struct NowRow {
@@ -88,6 +204,7 @@ pub(crate) fn now_list(ui: &mut Ui, rows: &[NowRow], limit: usize) -> Option<u32
                     } else {
                         row.name.clone()
                     };
+                    widgets::program_icon(ui, row.name.as_str());
                     ui.add(egui::Label::new(name).truncate().selectable(false));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -127,6 +244,7 @@ pub(crate) fn over_time_list(ui: &mut Ui, rows: &[UsageRow], limit: usize) -> Op
     for row in active.into_iter().take(limit) {
         let response = ui
             .horizontal(|ui| {
+                widgets::program_icon(ui, Program::new(row.exe.as_deref(), &row.name));
                 ui.add_sized(
                     Vec2::new(ui.available_width() * 0.34, 20.0),
                     egui::Label::new(row.name.as_str())
@@ -183,16 +301,72 @@ impl PatternRank for wiresight_collect::Pattern {
     }
 }
 
-pub(crate) fn window_picker(ui: &mut Ui, window: &mut UsageWindow) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        for w in UsageWindow::ALL {
-            ui.selectable_value(window, w, w.label());
-        }
-    });
-}
-
 impl App {
+    fn usage_span(&self) -> Span {
+        match self.usage_page.period {
+            Some(p) => Span::Period(p),
+            None => Span::Window(self.prefs.traffic_window),
+        }
+    }
+
+    /// Words for the span shown, such as "the last hour" or "this week".
+    fn usage_phrase(&self) -> String {
+        let mut phrase = match self.usage_span() {
+            Span::Window(w) => w.phrase().to_owned(),
+            Span::Period(p) => p.phrase(App::wall_clock()),
+        };
+        match self.usage_page.reach {
+            ReachFilter::Both => {}
+            ReachFilter::Internet => phrase.push_str(", internet only"),
+            ReachFilter::Local => phrase.push_str(", local network only"),
+        }
+        phrase
+    }
+
+    /// Programs' use for the span and reach chosen on the Traffic page.
+    fn usage_rows(&mut self) -> Arc<Vec<UsageRow>> {
+        let span = self.usage_span();
+        let reach = self.usage_page.reach;
+        if let (Span::Window(window), ReachFilter::Both) = (span, reach) {
+            return self.usage(window);
+        }
+        if let Some((key, at, rows)) = &self.usage_page.rows
+            && *key == (span, reach)
+            && at.elapsed() < RANGE_EVERY
+        {
+            return rows.clone();
+        }
+        let (start, end) = bounds(span, App::wall_clock());
+        let rows = Arc::new(self.collector.history().usage_range(start, end, reach));
+        self.usage_page.rows = Some(((span, reach), Instant::now(), rows.clone()));
+        rows
+    }
+
+    /// Use grouped by host, country, service or publisher.
+    fn usage_groups(&mut self, by: Breakdown) -> Arc<Vec<BreakdownRow>> {
+        let span = self.usage_span();
+        let reach = self.usage_page.reach;
+        if let Some((key, at, rows)) = &self.usage_page.groups
+            && *key == (span, reach, by)
+            && at.elapsed() < RANGE_EVERY
+        {
+            return rows.clone();
+        }
+        let (start, end) = bounds(span, App::wall_clock());
+        let intel = self.remote_page.intel.clone();
+        let country = move |ip| {
+            let brief = remote::brief(&intel, ip);
+            (!brief.country.is_empty()).then_some(brief.country)
+        };
+        let rows = Arc::new(
+            self.collector
+                .history()
+                .breakdown(start, end, reach, by, &country),
+        );
+        self.usage_page.groups = Some(((span, reach, by), Instant::now(), rows.clone()));
+        rows
+    }
+
     /// Open the details of a running process of the program with this
     /// usage key, if one is running.
     pub(crate) fn show_program(&mut self, key: &str) {
@@ -212,8 +386,9 @@ impl App {
     pub(crate) fn traffic(&mut self, ui: &mut Ui) {
         let snapshot = self.snapshot.clone();
         let measuring = snapshot.traffic_source.is_measuring();
-        let window = self.prefs.traffic_window;
-        let usage = self.usage(window);
+        self.hook_history();
+        let usage = self.usage_rows();
+        let phrase = self.usage_phrase();
         let needle = self.search.trim().to_lowercase();
         self.header(
             ui,
@@ -254,14 +429,14 @@ impl App {
                         &mut columns[0],
                         "Downloaded",
                         &format::bytes(down),
-                        window.phrase(),
+                        &phrase,
                         theme::DOWN,
                     );
                     widgets::stat(
                         &mut columns[1],
                         "Uploaded",
                         &format::bytes(up),
-                        window.phrase(),
+                        &phrase,
                         theme::UP,
                     );
                     widgets::stat(
@@ -342,8 +517,18 @@ impl App {
     fn usage_table(&mut self, ui: &mut Ui, usage: &[UsageRow], needle: &str, measuring: bool) {
         let mut window = self.prefs.traffic_window;
         let mut sort = self.prefs.usage_sort;
+        let mut breakdown = self.usage_page.breakdown;
+        let mut reach = self.usage_page.reach;
+        let mut period = self.usage_page.period;
+        let mut group_sort = self.usage_page.sort.unwrap_or((BreakCol::Total, true));
+        let groups = (breakdown != Breakdown::Programs).then(|| self.usage_groups(breakdown));
+        let phrase = self.usage_phrase();
+        let now = App::wall_clock();
+        let oldest = self.collector.history().usage_since();
+        let keep_days = self.prefs.collector.history_days;
         let has_icons = self.has_icons;
         let mut open = None;
+        let mut copied = None;
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -354,38 +539,126 @@ impl App {
                         .on_hover_text("Copy this table, for a spreadsheet")
                         .clicked()
                     {
-                        let text = table::csv(
-                            UsageCol::ALL,
-                            usage.iter().map(|r| {
-                                vec![
-                                    r.name.clone(),
-                                    r.pattern.label().to_owned(),
-                                    String::new(),
-                                    r.total_down.to_string(),
-                                    r.total_up.to_string(),
-                                    r.total().to_string(),
-                                    format!("{:.1}", r.share * 100.0),
-                                    format!("{:.0}", r.average),
-                                    format!("{:.0}", r.peak),
-                                    format!("{:.0}", r.active_share * 100.0),
-                                ]
-                            }),
-                        );
+                        let text = match &groups {
+                            None => table::csv(
+                                UsageCol::ALL,
+                                usage.iter().map(|r| {
+                                    vec![
+                                        r.name.clone(),
+                                        r.pattern.label().to_owned(),
+                                        String::new(),
+                                        r.total_down.to_string(),
+                                        r.total_up.to_string(),
+                                        r.total().to_string(),
+                                        format!("{:.1}", r.share * 100.0),
+                                        format!("{:.0}", r.average),
+                                        format!("{:.0}", r.peak),
+                                        format!("{:.0}", r.active_share * 100.0),
+                                    ]
+                                }),
+                            ),
+                            Some(groups) => table::csv(
+                                BreakCol::ALL,
+                                groups.iter().map(|r| {
+                                    vec![
+                                        r.label.clone(),
+                                        r.detail.clone(),
+                                        r.count.to_string(),
+                                        r.programs.join(", "),
+                                        r.total_down.to_string(),
+                                        r.total_up.to_string(),
+                                        r.total().to_string(),
+                                        format!("{:.1}", r.share * 100.0),
+                                    ]
+                                }),
+                            ),
+                        };
                         ui.ctx().copy_text(text);
+                        copied = Some(breakdown.label());
                     }
                 });
             });
-            window_picker(ui, &mut window);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for b in Breakdown::ALL {
+                    ui.selectable_value(&mut breakdown, b, b.label());
+                }
+            });
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for w in UsageWindow::ALL {
+                    if ui
+                        .selectable_label(period.is_none() && window == w, w.label())
+                        .clicked()
+                    {
+                        window = w;
+                        period = None;
+                    }
+                }
+                ui.add_space(10.0);
+                for kind in [PeriodKind::Day, PeriodKind::Week, PeriodKind::Month] {
+                    if ui
+                        .selectable_label(period.is_some_and(|p| p.kind == kind), kind.label())
+                        .on_hover_text(format!("A calendar {}", kind.label().to_lowercase()))
+                        .clicked()
+                    {
+                        period = Some(Period::containing(kind, now));
+                    }
+                }
+                if let Some(p) = period {
+                    ui.add_space(6.0);
+                    let older = oldest.is_some_and(|o| o < p.start);
+                    if ui
+                        .add_enabled(
+                            older,
+                            egui::Button::new(crate::views::reports::arrow(has_icons, true)),
+                        )
+                        .on_hover_text("Earlier")
+                        .clicked()
+                    {
+                        period = Some(p.previous());
+                    }
+                    ui.label(widgets::strong(p.label()));
+                    if ui
+                        .add_enabled(
+                            p.end <= now,
+                            egui::Button::new(crate::views::reports::arrow(has_icons, false)),
+                        )
+                        .on_hover_text("Later")
+                        .clicked()
+                    {
+                        period = Some(p.next());
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(widgets::small("Traffic to"));
+                for r in ReachFilter::ALL {
+                    ui.selectable_value(&mut reach, r, r.label());
+                }
+            });
+            let what = match breakdown {
+                Breakdown::Programs => "Every program that used the network",
+                Breakdown::Hosts => "Every remote host this PC exchanged data with",
+                Breakdown::Countries => "Data by the country of the remote address",
+                Breakdown::Services => "Data by remote port: the kind of service used",
+                Breakdown::Publishers => "Data by who signed the programs",
+            };
             ui.label(widgets::small(format!(
-                "Every program that used the network in {}, combining its processes. \
-                 Byte counts in the copied table are exact.",
-                window.phrase()
+                "{what} in {phrase}. Byte counts in the copied table are exact. Usage is kept \
+                 for {keep_days} days (Settings › Traffic)."
             )));
             ui.add_space(6.0);
-            if !measuring && usage.is_empty() {
+            if !measuring && usage.is_empty() && groups.as_ref().is_none_or(|g| g.is_empty()) {
                 ui.label(widgets::muted(
                     "Nothing recorded yet. History starts once traffic is being measured.",
                 ));
+                return;
+            }
+            if let Some(groups) = &groups {
+                group_table(ui, groups, needle, &mut group_sort, has_icons, breakdown);
                 return;
             }
             let mut rows: Vec<&UsageRow> = usage
@@ -393,6 +666,10 @@ impl App {
                 .filter(|r| r.total() > 0)
                 .filter(|r| needle.is_empty() || r.name.to_lowercase().contains(needle))
                 .collect();
+            if rows.is_empty() {
+                ui.label(widgets::muted("No traffic recorded in this period."));
+                return;
+            }
             rows.sort_by(|a, b| {
                 directed(compare(a, b, sort.0), sort.1).then_with(|| text_cmp(&a.name, &b.name))
             });
@@ -414,6 +691,10 @@ impl App {
                         for &col in UsageCol::ALL {
                             row.col(|ui| match col {
                                 UsageCol::Program => {
+                                    widgets::program_icon(
+                                        ui,
+                                        Program::new(r.exe.as_deref(), &r.name),
+                                    );
                                     let label = ui.add(
                                         egui::Label::new(r.name.as_str())
                                             .selectable(false)
@@ -472,6 +753,15 @@ impl App {
         });
         self.prefs.traffic_window = window;
         self.prefs.usage_sort = sort;
+        self.usage_page.breakdown = breakdown;
+        self.usage_page.reach = reach;
+        self.usage_page.period = period;
+        if self.usage_page.sort.is_some() || group_sort != (BreakCol::Total, true) {
+            self.usage_page.sort = Some(group_sort);
+        }
+        if let Some(what) = copied {
+            self.notify(format!("{what} copied"));
+        }
         if let Some(key) = open {
             self.show_program(&key);
         }
@@ -623,6 +913,9 @@ impl App {
                             });
                         }
                         row.col(|ui| {
+                            if let Some(first) = h.programs.first() {
+                                widgets::program_icon(ui, first.as_str());
+                            }
                             let text = h.programs.join(", ");
                             let response = ui.add(
                                 egui::Label::new(RichText::new(text).color(MUTED))
@@ -735,4 +1028,90 @@ pub(crate) fn adapters(ui: &mut Ui, snapshot: &Snapshot) {
                 }
             });
     });
+}
+
+/// Table of use grouped by host, country, service or publisher.
+fn group_table(
+    ui: &mut Ui,
+    groups: &[BreakdownRow],
+    needle: &str,
+    sort: &mut (BreakCol, bool),
+    has_icons: bool,
+    breakdown: Breakdown,
+) {
+    let mut rows: Vec<&BreakdownRow> = groups
+        .iter()
+        .filter(|r| r.total() > 0)
+        .filter(|r| {
+            needle.is_empty()
+                || r.label.to_lowercase().contains(needle)
+                || r.detail.to_lowercase().contains(needle)
+                || r.programs.iter().any(|p| p.to_lowercase().contains(needle))
+        })
+        .collect();
+    if rows.is_empty() {
+        ui.label(widgets::muted(if breakdown == Breakdown::Publishers {
+            "No traffic recorded in this period."
+        } else {
+            "No traffic recorded in this period. Hosts, countries and services are counted \
+             from when this version of Wiresight started measuring."
+        }));
+        return;
+    }
+    rows.sort_by(|a, b| {
+        directed(break_compare(a, b, sort.0), sort.1).then_with(|| text_cmp(&a.label, &b.label))
+    });
+    let shown = rows.len().min(USAGE_ROWS);
+    let table = TableBuilder::new(ui)
+        .id_salt(("usage-groups", breakdown.label()))
+        .vscroll(false)
+        .cell_layout(Layout::left_to_right(Align::Center));
+    table::columns(table, BreakCol::ALL)
+        .header(30.0, |mut header| {
+            for &col in BreakCol::ALL {
+                header.col(|ui| widgets::sort_header(ui, col, sort, has_icons));
+            }
+        })
+        .body(|body| {
+            body.rows(ROW_HEIGHT, shown, |mut row| {
+                let r = rows[row.index()];
+                for &col in BreakCol::ALL {
+                    row.col(|ui| {
+                        let text = match col {
+                            BreakCol::Name => RichText::new(r.label.as_str()),
+                            BreakCol::Detail if r.detail.is_empty() => {
+                                RichText::new("–").color(FAINT)
+                            }
+                            BreakCol::Detail => RichText::new(r.detail.as_str()).color(MUTED),
+                            BreakCol::Count => RichText::new(r.count.to_string()).color(MUTED),
+                            BreakCol::Programs => RichText::new(r.programs.join(", ")).color(MUTED),
+                            BreakCol::Down => widgets::bytes_text(r.total_down).color(theme::DOWN),
+                            BreakCol::Up => widgets::bytes_text(r.total_up).color(theme::UP),
+                            BreakCol::Total => widgets::bytes_text(r.total()),
+                            BreakCol::Share => {
+                                RichText::new(format!("{:.1}%", r.share * 100.0)).color(MUTED)
+                            }
+                        };
+                        if col == BreakCol::Programs
+                            && let Some(first) = r.programs.first()
+                        {
+                            widgets::program_icon(ui, first.as_str());
+                        }
+                        if matches!(col, BreakCol::Name | BreakCol::Detail | BreakCol::Programs) {
+                            let tip = text.text().to_owned();
+                            ui.add(egui::Label::new(text).selectable(false).truncate())
+                                .on_hover_text(tip);
+                        } else {
+                            table::cell(ui, col, text);
+                        }
+                    });
+                }
+            });
+        });
+    if rows.len() > shown {
+        ui.label(widgets::small(format!(
+            "Showing the first {shown} of {} rows.",
+            rows.len()
+        )));
+    }
 }

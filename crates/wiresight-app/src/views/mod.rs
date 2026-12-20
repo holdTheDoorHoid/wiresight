@@ -2,13 +2,20 @@
 
 pub mod alerts;
 pub mod connections;
+pub mod dataplan;
 pub mod dns_tools;
 pub mod firewall;
+pub mod history;
 pub mod internet;
+pub mod map;
 pub mod network;
 pub mod overview;
+pub mod popups;
 pub mod processes;
 pub mod remote;
+pub mod reports;
 pub mod settings;
+pub mod shell;
+pub mod system;
 pub mod table;
 pub mod traffic;

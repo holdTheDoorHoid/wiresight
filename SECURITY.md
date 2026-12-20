@@ -54,6 +54,38 @@ commit, what you did, and what happened.
   provider. Lockdown keeps built-in exceptions so Windows networking keeps
   working. "Remove all Wiresight rules" and `wiresight --firewall-off`
   undo everything; changes made by other programs are detected and undone.
+  The rules file is checked every minute and written back if another
+  program changed it (this can be turned off). The Windows hosts file is
+  read once a minute and changes are reported; Wiresight never writes it.
+- **Threat lists are opt-in and treated as hostile.** Each list is fetched
+  only after the user turns it on, only from its publisher's fixed HTTPS
+  address (Spamhaus, abuse.ch, CINS, blocklist.de, GitHub for
+  StevenBlack/hosts), with redirects disabled, a size cap per list, a
+  five-minute time limit and no more often than the publisher allows; an
+  access refusal pauses updates instead of retrying. Lines are length
+  capped, entry counts are capped, HTML and other non-list replies are
+  refused, a reply is rejected if most lines are not addresses, networks
+  wider than /8 (IPv4) or /16 (IPv6) are refused, and private, loopback,
+  link-local, multicast and reserved space is removed from every list so a
+  hostile list cannot cut off the local network. Lists are saved
+  atomically and replace the old copy only once they parse. Blocking turns
+  at most 40,000 merged ranges into filters in Wiresight's sublayer, and
+  user exceptions are subtracted first. Host-name lists only mark and
+  alert. *Your own list* is a local file, off by default, read with the
+  same caps (16 MB, 200,000 entries) and never fetched from anywhere.
+- **Firewall imports are checked before use.** An import file must carry
+  Wiresight's format tag and a known version, is at most 8 MB, and every
+  rule is checked as if typed in; temporary rules are dropped. The result
+  is previewed against the current rules, replacing needs a confirmation,
+  imported settings are used only when ticked, and the preview warns if
+  they would turn on threat-list downloads. Export never overwrites a file
+  that is not a Wiresight export.
+- **Profiles and rule cleanup stay local.** The current network is
+  recognised from the adapter's network name and the router's hardware
+  address, both read from Windows; nothing is sent. Automatic cleanup only
+  removes "for good" program rules, never rules for Windows' own programs
+  or for programs on a drive that is not connected, and keeps a log of the
+  last 100 removals.
 - **Host names send nothing by default.** They are read from the Windows DNS
   cache through WMI on the local machine. Reverse DNS lookups are a separate
   opt-in setting and are spaced out.
@@ -61,6 +93,19 @@ commit, what you did, and what happened.
   in `%LOCALAPPDATA%\Wiresight`, and are read with defaults on any error, so
   a damaged file cannot stop the app from starting. Exported CSV quotes
   fields and defuses spreadsheet formulas.
+- **Security monitors only read.** The proxy, DNS server, program file,
+  system file (`drivers\etc`), WiFi, Remote Desktop and settings file
+  monitors read the registry, files, adapter lists and the WLAN service;
+  they change nothing, contact nothing and need no administrator rights.
+  The hosts file is never edited. What they learn is kept in
+  `monitors.json` and `programs.json` (path, size, time, SHA-256, signer,
+  version) in the same folder.
+- **The Windows event log is opt-in.** A rule's "Write it to the Windows
+  event log" response, or the global switch, writes to the Application log
+  under the source "Wiresight" through `RegisterEventSourceW`. Wiresight
+  does not register a message file in the registry (that needs
+  administrator rights), so Event Viewer prefaces each entry with "The
+  description for Event ID … cannot be found"; the alert text follows it.
 - **Secrets stay out of files.** The API key is stored in the Windows
   Credential Manager and is never logged or written to disk by the app.
 - **Helper programs are started by full path.** "Open file location" runs
@@ -73,7 +118,22 @@ commit, what you did, and what happened.
 - A process running as administrator can hide from, or lie to, any user-mode
   monitor. This tool does not defend against that.
 - A valid signature says who signed a file, not that the file is safe.
+- The security monitors compare against what they saw first. A change made
+  before Wiresight first ran, or while it was not running and undone before
+  it started again, is not reported. The random-name check uses only names
+  in the DNS cache.
 - Firewall rules that last "for good" stay in force after the app closes,
   by design. Any program running as administrator can remove them.
+- Tamper checks run only while Wiresight runs, and a program running as
+  administrator can defeat them. Learning mode allows whatever goes online
+  while it runs, including malware already on the PC.
+- *Pause firewall* and its state are kept in the rules file; while paused,
+  nothing is blocked by Wiresight, including threat lists, until resumed.
+- Ask to connect only asks while Wiresight runs; while it is closed, new
+  programs simply stay blocked. Host-name rules cover only addresses the
+  Windows DNS cache has seen, so a program that resolves names itself can
+  reach a host-name-blocked site at an address the cache never held.
+- Threat lists are only as good as their publishers. A wrong or compromised
+  list can block or flag harmless addresses (never private ones).
 - Release binaries are not code-signed yet, so Windows SmartScreen will warn
   about them, and the app flags itself as unsigned.

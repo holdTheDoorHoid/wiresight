@@ -6,6 +6,7 @@ use std::net::IpAddr;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
 use egui_extras::TableBuilder;
+use wiresight_collect::firewall::feeds::ThreatIndex;
 use wiresight_collect::intel::Intel;
 use wiresight_core::{AddrScope, ProcessEntry, Protocol, Snapshot, Socket, SocketInfo, Traffic};
 
@@ -13,6 +14,7 @@ use crate::app::App;
 use crate::columns::{ConnCol, TableColumn};
 use crate::format;
 use crate::theme::{self, FAINT, MUTED};
+use crate::views::history::ConnTab;
 use crate::views::processes::{RowAction, process_menu};
 use crate::views::remote::{self, Brief};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
@@ -57,6 +59,8 @@ struct Row<'a> {
     name: &'a str,
     /// Country and network owner of the remote address.
     brief: Brief,
+    /// Threat lists naming the remote address or host; empty if none.
+    threat: String,
 }
 
 impl Row<'_> {
@@ -90,6 +94,7 @@ fn visible<'a>(
     needle: &str,
     hide_loopback: bool,
     listening_only: bool,
+    threats: &ThreatIndex,
 ) -> Vec<Row<'a>> {
     snapshot
         .sockets
@@ -99,14 +104,22 @@ fn visible<'a>(
         .filter(|(_, s)| !hide_loopback || s.leaves_machine())
         .map(|(index, socket)| {
             let process = snapshot.process(socket.pid);
+            let info = snapshot.socket_info(index);
+            let threat = match socket.remote {
+                Some(r) if !threats.is_empty() => {
+                    threats.names(Some(r.ip()), info.and_then(|i| i.host.as_deref()))
+                }
+                _ => String::new(),
+            };
             Row {
                 socket,
-                info: snapshot.socket_info(index),
+                info,
                 process,
                 name: process.map_or("(exited)", |p| p.info.name.as_str()),
                 brief: socket
                     .remote
                     .map_or_else(Brief::default, |r| remote::brief(intel, r.ip())),
+                threat,
             }
         })
         .filter(|row| {
@@ -165,6 +178,7 @@ fn compare(a: &Row, b: &Row, col: ConnCol) -> Ordering {
             .process
             .and_then(|p| p.info.exe.as_ref())
             .cmp(&b.process.and_then(|p| p.info.exe.as_ref())),
+        ConnCol::ThreatList => known_first(&a.threat, &b.threat),
     }
 }
 
@@ -246,6 +260,8 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
             .map_or_else(dash, |exe| {
                 RichText::new(exe.display().to_string()).color(MUTED)
             }),
+        ConnCol::ThreatList if row.threat.is_empty() => dash(),
+        ConnCol::ThreatList => RichText::new(row.threat.as_str()).color(theme::ALERT),
     }
 }
 
@@ -256,17 +272,56 @@ fn plain(row: &Row, col: ConnCol, now: u64) -> String {
 
 impl App {
     pub(crate) fn connections(&mut self, ui: &mut Ui) {
+        if self.history_page.tab == ConnTab::History {
+            self.header(
+                ui,
+                "Connections",
+                "Every connection seen, kept on this PC to search later",
+                false,
+            );
+            self.connection_tabs(ui);
+            self.connection_history(ui);
+            return;
+        }
+        if self.history_page.tab == ConnTab::Map {
+            self.header(
+                ui,
+                "Connections",
+                "Where this PC's internet connections go",
+                false,
+            );
+            self.connection_tabs(ui);
+            self.connection_map(ui);
+            return;
+        }
+        self.live_connections(ui);
+    }
+
+    /// Live and History tabs.
+    fn connection_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let tab = &mut self.history_page.tab;
+            ui.selectable_value(tab, ConnTab::Live, "Live");
+            ui.selectable_value(tab, ConnTab::History, "History");
+            ui.selectable_value(tab, ConnTab::Map, "Map");
+        });
+        ui.add_space(6.0);
+    }
+
+    fn live_connections(&mut self, ui: &mut Ui) {
         let snapshot = self.snapshot.clone();
         let needle = self.search.trim().to_lowercase();
         let now = App::wall_clock();
         let measuring = snapshot.traffic_source.is_measuring();
         let intel = self.remote_page.intel.clone();
+        let threats = self.firewall_page.threat_index();
         let mut rows = visible(
             &snapshot,
             &intel,
             &needle,
             self.prefs.hide_loopback,
             self.prefs.listening_only,
+            &threats,
         );
         let (by, descending) = self.prefs.connection_sort;
         rows.sort_by(|a, b| {
@@ -283,6 +338,7 @@ impl App {
             &format!("{} of {} sockets shown", rows.len(), snapshot.sockets.len()),
             true,
         );
+        self.connection_tabs(ui);
         let mut columns = self.prefs.connection_columns.clone();
         let mut restart = false;
         ui.horizontal(|ui| {
@@ -364,6 +420,13 @@ impl App {
                                 row.col(|ui| {
                                     let text = cell_text(entry, col, now, new_secs);
                                     match col {
+                                        ConnCol::Program => {
+                                            match entry.process {
+                                                Some(p) => widgets::program_icon(ui, &p.info),
+                                                None => widgets::program_icon(ui, entry.name),
+                                            }
+                                            table::cell(ui, col, text);
+                                        }
                                         ConnCol::Host if !entry.host().is_empty() => {
                                             let tip = socket
                                                 .remote

@@ -128,6 +128,86 @@ pub struct Prefs {
     pub intel: wiresight_collect::intel::Config,
     pub quality: wiresight_collect::quality::Config,
     pub alerts: wiresight_collect::alerting::Config,
+    pub appearance: Appearance,
+    pub background: Background,
+    pub mini: MiniViewer,
+    pub data_plan: crate::views::dataplan::DataPlan,
+}
+
+/// How things look.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Appearance {
+    pub graph: crate::theme::GraphColors,
+    /// Incoming and outgoing colours for [`crate::theme::GraphColors::Custom`].
+    pub custom_down: [u8; 3],
+    pub custom_up: [u8; 3],
+    /// Rates in bits per second instead of bytes.
+    pub bits: bool,
+    /// Each program's own icon beside its name.
+    pub program_icons: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance {
+            graph: crate::theme::GraphColors::Wiresight,
+            custom_down: [98, 132, 240],
+            custom_up: [222, 115, 170],
+            bits: false,
+            program_icons: true,
+        }
+    }
+}
+
+/// Running in the background.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Background {
+    /// Show an icon in the notification area.
+    pub tray: bool,
+    /// Closing the window keeps Wiresight running in the notification area.
+    pub close_to_tray: bool,
+    /// Ask Windows for administrator rights whenever Wiresight starts.
+    pub always_admin: bool,
+}
+
+impl Default for Background {
+    fn default() -> Self {
+        Background {
+            tray: true,
+            close_to_tray: true,
+            always_admin: false,
+        }
+    }
+}
+
+/// The small always-on-top traffic graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MiniViewer {
+    pub open: bool,
+    /// Top-left corner in screen points; `None` puts it above the taskbar.
+    pub position: Option<(f32, f32)>,
+    pub width: f32,
+    pub height: f32,
+    /// Minutes of history shown.
+    pub minutes: u32,
+    /// 0.3 (see-through) to 1.0 (solid).
+    pub opacity: f32,
+}
+
+impl Default for MiniViewer {
+    fn default() -> Self {
+        MiniViewer {
+            open: false,
+            position: None,
+            width: 280.0,
+            height: 120.0,
+            minutes: 2,
+            opacity: 0.92,
+        }
+    }
 }
 
 impl Default for Prefs {
@@ -151,6 +231,10 @@ impl Default for Prefs {
             intel: Default::default(),
             quality: Default::default(),
             alerts: Default::default(),
+            appearance: Appearance::default(),
+            background: Background::default(),
+            mini: MiniViewer::default(),
+            data_plan: Default::default(),
         }
     }
 }
@@ -186,6 +270,12 @@ impl Prefs {
         // DNS servers added to the built-in benchmark list since these
         // settings were saved.
         self.quality.dns.migrate();
+        self.alerts.add_new_defaults();
+        self.mini.width = self.mini.width.clamp(160.0, 900.0);
+        self.mini.height = self.mini.height.clamp(70.0, 600.0);
+        self.mini.minutes = self.mini.minutes.clamp(1, 60);
+        self.mini.opacity = self.mini.opacity.clamp(0.3, 1.0);
+        self.data_plan.repair();
         self
     }
 

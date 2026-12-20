@@ -34,6 +34,8 @@ pub enum ProcCol {
     Handles,
     DiskRead,
     DiskWrite,
+    Gpu,
+    GpuMemory,
     NetDown,
     NetUp,
     NetRate,
@@ -81,6 +83,8 @@ impl TableColumn for ProcCol {
         ProcCol::Handles,
         ProcCol::DiskRead,
         ProcCol::DiskWrite,
+        ProcCol::Gpu,
+        ProcCol::GpuMemory,
         ProcCol::NetDown,
         ProcCol::NetUp,
         ProcCol::NetRate,
@@ -112,6 +116,8 @@ impl TableColumn for ProcCol {
             ProcCol::Handles => "Handles",
             ProcCol::DiskRead => "Disk read",
             ProcCol::DiskWrite => "Disk write",
+            ProcCol::Gpu => "GPU %",
+            ProcCol::GpuMemory => "GPU memory",
             ProcCol::NetDown => "Down",
             ProcCol::NetUp => "Up",
             ProcCol::NetRate => "Network",
@@ -151,6 +157,10 @@ impl TableColumn for ProcCol {
             ProcCol::Handles => "Open handles",
             ProcCol::DiskRead => "File and device reads per second",
             ProcCol::DiskWrite => "File and device writes per second",
+            ProcCol::Gpu => {
+                "Use of the graphics engine this process keeps busiest, as in Task Manager"
+            }
+            ProcCol::GpuMemory => "Dedicated graphics memory the process holds",
             ProcCol::NetDown => "Network download rate right now",
             ProcCol::NetUp => "Network upload rate right now",
             ProcCol::NetRate => "Download plus upload rate right now",
@@ -175,7 +185,8 @@ impl TableColumn for ProcCol {
             ProcCol::Name => 200.0,
             ProcCol::Pid | ProcCol::ParentPid | ProcCol::Session => 62.0,
             ProcCol::Publisher => 190.0,
-            ProcCol::Cpu => 58.0,
+            ProcCol::Cpu | ProcCol::Gpu => 58.0,
+            ProcCol::GpuMemory => 92.0,
             ProcCol::Threads | ProcCol::Handles | ProcCol::Sockets => 68.0,
             ProcCol::Connections => 60.0,
             ProcCol::Listening => 80.0,
@@ -237,6 +248,7 @@ pub enum ConnCol {
     Services,
     Publisher,
     Path,
+    ThreatList,
 }
 
 impl ConnCol {
@@ -272,6 +284,7 @@ impl TableColumn for ConnCol {
         ConnCol::Place,
         ConnCol::Org,
         ConnCol::Asn,
+        ConnCol::ThreatList,
         ConnCol::Down,
         ConnCol::Up,
         ConnCol::TotalDown,
@@ -306,6 +319,7 @@ impl TableColumn for ConnCol {
             ConnCol::Services => "Services",
             ConnCol::Publisher => "Publisher",
             ConnCol::Path => "Path",
+            ConnCol::ThreatList => "Threat list",
         }
     }
 
@@ -333,6 +347,10 @@ impl TableColumn for ConnCol {
             ConnCol::Services => "Windows services in the owning process",
             ConnCol::Publisher => "Who signed the owning program",
             ConnCol::Path => "Full path of the owning program",
+            ConnCol::ThreatList => {
+                "Threat lists that name the other end's address or host name (Firewall › Threat \
+                 lists)"
+            }
         }
     }
 
@@ -353,6 +371,7 @@ impl TableColumn for ConnCol {
             ConnCol::Services => 200.0,
             ConnCol::Publisher => 170.0,
             ConnCol::Path => 300.0,
+            ConnCol::ThreatList => 150.0,
             _ => 84.0,
         }
     }

@@ -15,7 +15,7 @@ use super::net::{IpNet, Mac, check_target, is_private_scope};
 use super::oui::{self, OuiDb, OuiSource};
 use super::pool::{JobProgress, Pacer, for_each};
 use super::services::PortPreset;
-use super::store::{Device, Event, NameFacts, Observation, Round, Source, Store};
+use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
 use super::{AutoMode, Config, mdns, netbios, portscan, ssdp};
 
@@ -173,6 +173,10 @@ pub struct NetworkView {
     pub last_round: Option<(u64, bool)>,
     pub oui: Option<OuiSource>,
     pub error: Option<String>,
+    /// When Wiresight was looking at the network, oldest first.
+    pub watched: Vec<Session>,
+    /// A device not seen for this many seconds counts as offline.
+    pub online_window: u64,
 }
 
 impl NetworkView {
@@ -237,8 +241,61 @@ struct Shared {
     cancel: AtomicBool,
     queued: AtomicUsize,
     oui_busy: AtomicBool,
+    /// A registry download finished: the service should re-read it.
+    oui_reload: AtomicBool,
     oui_message: Mutex<Option<(bool, String)>>,
     wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// After a failed automatic registry download, wait this long before
+/// trying again.
+const OUI_RETRY: Duration = Duration::from_secs(6 * 3600);
+
+/// Download the IEEE registry into `dir` on a thread of its own. The file
+/// on disk is only replaced by a download that checks out, so a failure
+/// keeps the previous copy. Returns false if one is already running.
+fn start_oui_download(
+    shared: &Arc<Shared>,
+    dir: PathBuf,
+    commands: Option<mpsc::Sender<Command>>,
+    automatic: bool,
+) -> bool {
+    if shared.oui_busy.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    if !automatic {
+        *lock(&shared.oui_message) = None;
+    }
+    let shared = shared.clone();
+    let busy = shared.clone();
+    let started = std::thread::Builder::new()
+        .name("wiresight-oui".into())
+        .spawn(move || {
+            let result = oui::download(&oui::registry_file(&dir));
+            *lock(&shared.oui_message) = Some(match (result, automatic) {
+                (Ok(n), false) => (true, format!("Downloaded {n} manufacturers.")),
+                (Ok(n), true) => (true, format!("Updated automatically: {n} manufacturers.")),
+                (Err(e), false) => (false, e),
+                (Err(e), true) => (
+                    false,
+                    format!("The automatic update failed; the previous copy is kept. {e}"),
+                ),
+            });
+            shared.oui_reload.store(true, Ordering::SeqCst);
+            shared.oui_busy.store(false, Ordering::SeqCst);
+            if let Some(commands) = commands {
+                shared.queued.fetch_add(1, Ordering::Relaxed);
+                if commands.send(Command::ReloadOui).is_err() {
+                    shared.queued.fetch_sub(1, Ordering::Relaxed);
+                }
+            }
+            (shared.wake)();
+        });
+    if started.is_err() {
+        busy.oui_busy.store(false, Ordering::SeqCst);
+        return false;
+    }
+    true
 }
 
 impl std::fmt::Debug for Shared {
@@ -288,6 +345,7 @@ impl Discovery {
             cancel: AtomicBool::new(false),
             queued: AtomicUsize::new(0),
             oui_busy: AtomicBool::new(false),
+            oui_reload: AtomicBool::new(false),
             oui_message: Mutex::new(None),
             wake: Box::new(on_update),
         });
@@ -392,30 +450,7 @@ impl Discovery {
             *lock(&self.shared.oui_message) = Some((false, "No data folder.".into()));
             return;
         };
-        if self.shared.oui_busy.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        *lock(&self.shared.oui_message) = None;
-        let shared = self.shared.clone();
-        let commands = self.commands.clone();
-        let started = std::thread::Builder::new()
-            .name("wiresight-oui".into())
-            .spawn(move || {
-                let result = oui::download(&oui::registry_file(&dir));
-                *lock(&shared.oui_message) = Some(match result {
-                    Ok(n) => (true, format!("Downloaded {n} manufacturers.")),
-                    Err(e) => (false, e),
-                });
-                shared.oui_busy.store(false, Ordering::SeqCst);
-                shared.queued.fetch_add(1, Ordering::Relaxed);
-                if commands.send(Command::ReloadOui).is_err() {
-                    shared.queued.fetch_sub(1, Ordering::Relaxed);
-                }
-                (shared.wake)();
-            });
-        if started.is_err() {
-            self.shared.oui_busy.store(false, Ordering::SeqCst);
-        }
+        start_oui_download(&self.shared, dir, Some(self.commands.clone()), false);
     }
 
     /// Delete the downloaded registry and go back to the built-in table.
@@ -458,14 +493,17 @@ struct Worker {
     last_round: Option<(u64, bool)>,
     error: Option<String>,
     generation: u64,
+    /// When an automatic registry download was last started.
+    oui_attempt: Option<Instant>,
 }
 
 impl Worker {
     fn new(config: Config, data_dir: Option<PathBuf>, shared: Arc<Shared>) -> Self {
-        let store = match (&data_dir, config.history_days) {
+        let mut store = match (&data_dir, config.history_days) {
             (Some(dir), days) if days > 0 => Store::load(&dir.join("network").join("devices.json")),
             _ => Store::default(),
         };
+        store.set_gap(config.online_window());
         Worker {
             config,
             store,
@@ -476,7 +514,29 @@ impl Worker {
             last_round: None,
             error: None,
             generation: 0,
+            oui_attempt: None,
         }
+    }
+
+    /// Start an automatic registry download when one is due: turned on,
+    /// downloaded by the user before, and older than the chosen days.
+    fn maybe_update_oui(&mut self) {
+        if !self.config.oui_auto_update || self.shared.oui_busy.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(dir) = self.data_dir.clone() else {
+            return;
+        };
+        let OuiSource::Registry { at, .. } = *self.oui.source() else {
+            return;
+        };
+        if !oui_due(at, now(), &self.config)
+            || self.oui_attempt.is_some_and(|t| t.elapsed() < OUI_RETRY)
+        {
+            return;
+        }
+        self.oui_attempt = Some(Instant::now());
+        start_oui_download(&self.shared, dir, None, true);
     }
 
     fn store_file(&self) -> Option<PathBuf> {
@@ -528,6 +588,8 @@ impl Worker {
             last_round: self.last_round,
             oui: Some(self.oui.source().clone()),
             error: self.error.clone(),
+            watched: self.store.watched.clone(),
+            online_window: window,
         };
         *lock(&self.shared.view) = Arc::new(view);
         (self.shared.wake)();
@@ -545,11 +607,20 @@ impl Worker {
         self.publish();
         let mut next_auto = Instant::now();
         loop {
-            let wait = if self.config.auto == AutoMode::Off {
+            if self.shared.oui_reload.swap(false, Ordering::SeqCst) {
+                self.reload_oui();
+                self.publish();
+            }
+            self.maybe_update_oui();
+            let mut wait = if self.config.auto == AutoMode::Off {
                 Duration::from_secs(3600)
             } else {
                 next_auto.saturating_duration_since(Instant::now())
             };
+            if self.shared.oui_busy.load(Ordering::Relaxed) {
+                // Pick up the finished download soon.
+                wait = wait.min(Duration::from_secs(1));
+            }
             match rx.recv_timeout(wait) {
                 Ok(command) => {
                     self.shared.queued.fetch_sub(1, Ordering::Relaxed);
@@ -570,6 +641,10 @@ impl Worker {
                     self.handle(command, &mut next_auto);
                 }
                 Err(RecvTimeoutError::Timeout) => {
+                    if Instant::now() < next_auto {
+                        // Woken early to check on a download.
+                        continue;
+                    }
                     if self.config.auto != AutoMode::Off {
                         self.shared.cancel.store(false, Ordering::Relaxed);
                         self.discover(self.config.auto == AutoMode::Active);
@@ -589,7 +664,13 @@ impl Worker {
                     || config.interval_minutes != self.config.interval_minutes;
                 let networks_changed = config.excluded_networks != self.config.excluded_networks
                     || config.max_hosts != self.config.max_hosts;
+                if config.oui_auto_update != self.config.oui_auto_update
+                    || config.oui_update_days != self.config.oui_update_days
+                {
+                    self.oui_attempt = None;
+                }
                 self.config = config;
+                self.store.set_gap(self.config.online_window());
                 if schedule_changed {
                     *next_auto = Instant::now() + self.config.interval();
                 }
@@ -619,12 +700,14 @@ impl Worker {
             }
             Command::ClearHistory => {
                 self.store = Store::default();
+                self.store.set_gap(self.config.online_window());
                 if let Some(file) = self.store_file() {
                     let _ = std::fs::remove_file(file);
                 }
                 self.publish();
             }
             Command::ReloadOui => {
+                self.shared.oui_reload.store(false, Ordering::SeqCst);
                 self.reload_oui();
                 self.publish();
             }
@@ -936,6 +1019,11 @@ impl Worker {
     }
 }
 
+/// The registry downloaded at `at` is due for an automatic download.
+fn oui_due(at: u64, now: u64, config: &Config) -> bool {
+    config.oui_next_update(at).is_some_and(|next| now >= next)
+}
+
 /// Rows of the neighbour table that are devices on the included networks.
 fn neighbours(included: &[LocalNetwork], attached: &[IpNet]) -> Vec<Observation> {
     let Ok(rows) = wiresight_win::neighbor_table() else {
@@ -981,6 +1069,48 @@ mod tests {
         assert_eq!(prefix_for(1000), 23);
         assert_eq!(prefix_for(1), 30);
         assert_eq!(prefix_for(1_000_000), 16);
+    }
+
+    #[test]
+    fn registry_updates_fall_due_after_the_chosen_days() {
+        let day = 86_400;
+        let mut config = Config::default();
+        // Off by default: never due.
+        assert!(!oui_due(0, 1000 * day, &config));
+        config.oui_auto_update = true;
+        config.oui_update_days = 7;
+        assert!(!oui_due(10 * day, 16 * day, &config));
+        assert!(oui_due(10 * day, 17 * day, &config));
+        config.oui_update_days = 1000;
+        assert!(!oui_due(0, 364 * day, &config));
+        assert!(oui_due(0, 365 * day, &config));
+    }
+
+    #[test]
+    fn automatic_registry_update_needs_a_downloaded_copy() {
+        // With only the built-in list, nothing is downloaded even when on.
+        let config = Config {
+            auto: AutoMode::Off,
+            history_days: 0,
+            oui_auto_update: true,
+            oui_update_days: 1,
+            ..Config::default()
+        };
+        let dir = std::env::temp_dir().join(format!("wiresight-oui-auto-{}", std::process::id()));
+        let shared = Arc::new(Shared {
+            view: Mutex::new(Arc::new(NetworkView::default())),
+            job: Mutex::new(None),
+            cancel: AtomicBool::new(false),
+            queued: AtomicUsize::new(0),
+            oui_busy: AtomicBool::new(false),
+            oui_reload: AtomicBool::new(false),
+            oui_message: Mutex::new(None),
+            wake: Box::new(|| {}),
+        });
+        let mut worker = Worker::new(config, Some(dir), shared.clone());
+        worker.maybe_update_oui();
+        assert!(!shared.oui_busy.load(Ordering::SeqCst));
+        assert!(worker.oui_attempt.is_none());
     }
 
     #[test]

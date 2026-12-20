@@ -33,11 +33,12 @@ pub enum View {
     Firewall,
     Network,
     Internet,
+    Reports,
     Settings,
 }
 
 impl View {
-    const ALL: [View; 9] = [
+    const ALL: [View; 10] = [
         View::Overview,
         View::Alerts,
         View::Traffic,
@@ -46,6 +47,7 @@ impl View {
         View::Firewall,
         View::Network,
         View::Internet,
+        View::Reports,
         View::Settings,
     ];
 
@@ -59,6 +61,7 @@ impl View {
             View::Firewall => "Firewall",
             View::Network => "Network",
             View::Internet => "Internet",
+            View::Reports => "Reports",
             View::Settings => "Settings",
         }
     }
@@ -73,6 +76,7 @@ impl View {
             View::Firewall => icon::FIREWALL,
             View::Network => icon::NETWORK,
             View::Internet => icon::INTERNET,
+            View::Reports => icon::REPORTS,
             View::Settings => icon::SETTINGS,
         }
     }
@@ -104,16 +108,21 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 14] = [
+const TOUR: [(&str, View, Option<Section>); 19] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
     ("connections", View::Connections, None),
+    ("connections-map", View::Connections, None),
     ("processes", View::Processes, None),
+    ("processes-system", View::Processes, None),
     ("firewall", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("reports", View::Reports, None),
+    ("settings-general", View::Settings, Some(Section::General)),
     ("settings", View::Settings, Some(Section::Display)),
+    ("settings-dataplan", View::Settings, Some(Section::DataPlan)),
     ("settings-alerts", View::Settings, Some(Section::Alerts)),
     ("settings-firewall", View::Settings, Some(Section::Firewall)),
     ("settings-network", View::Settings, Some(Section::Network)),
@@ -153,6 +162,12 @@ pub struct App {
     pub(crate) internet_page: crate::views::internet::Page,
     pub(crate) remote_page: crate::views::remote::Page,
     pub(crate) alert_state: crate::views::alerts::AlertState,
+    /// Tray icon, mini viewer, data plan and other things around the window.
+    pub(crate) shell: crate::views::shell::Shell,
+    pub(crate) history_page: crate::views::history::Page,
+    pub(crate) usage_page: crate::views::traffic::UsagePage,
+    pub(crate) reports_page: crate::views::reports::Page,
+    pub(crate) map_page: crate::views::map::Page,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -161,6 +176,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         screenshots: Option<PathBuf>,
+        start_hidden: bool,
     ) -> Result<Self, String> {
         let has_icons = theme::install(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
@@ -174,6 +190,7 @@ impl App {
         .map_err(|e| e.to_string())?;
         let snapshot = collector.snapshot();
         let ctx = &cc.egui_ctx;
+        crate::icons::install(ctx, prefs.appearance.program_icons);
         Ok(App {
             settings_section: crate::views::settings::Section::default(),
             firewall_page: crate::views::firewall::Page::new(ctx, &prefs),
@@ -181,6 +198,11 @@ impl App {
             internet_page: crate::views::internet::Page::new(ctx, &prefs),
             remote_page: crate::views::remote::Page::new(ctx, &prefs),
             alert_state: crate::views::alerts::AlertState::new(),
+            shell: crate::views::shell::Shell::new(start_hidden),
+            history_page: Default::default(),
+            usage_page: Default::default(),
+            reports_page: Default::default(),
+            map_page: Default::default(),
             collector,
             snapshot,
             view: View::Overview,
@@ -271,8 +293,12 @@ impl App {
 
     /// Start again as administrator and close this window.
     pub(crate) fn restart_as_admin(&mut self, ctx: &egui::Context) {
-        match wiresight_collect::restart_elevated() {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        match wiresight_collect::restart_elevated("") {
+            Ok(()) => {
+                // Really close, rather than hide in the notification area.
+                self.shell.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => self.restart_error = Some(e),
         }
     }
@@ -296,6 +322,51 @@ impl App {
         self.saved_prefs = self.prefs.clone();
     }
 
+    /// The busiest programs and hosts in the current snapshot, for the graph.
+    fn moment(&self) -> Option<Arc<widgets::Moment>> {
+        const KEEP: usize = 6;
+        if !self.snapshot.traffic_source.is_measuring() {
+            return None;
+        }
+        let mut programs: std::collections::HashMap<&str, (f64, f64)> =
+            std::collections::HashMap::new();
+        for p in &self.snapshot.processes {
+            if let Some(t) = p.traffic.filter(|t| t.rate() > 0.0) {
+                let entry = programs.entry(p.info.name.as_str()).or_default();
+                entry.0 += t.down_per_sec;
+                entry.1 += t.up_per_sec;
+            }
+        }
+        let mut programs: Vec<(String, f64, f64)> = programs
+            .into_iter()
+            .map(|(name, (d, u))| (name.to_owned(), d, u))
+            .collect();
+        programs.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+        programs.truncate(KEEP);
+        let mut hosts: Vec<(String, f64, f64)> = self
+            .snapshot
+            .remote_hosts
+            .iter()
+            .filter_map(|h| {
+                let t = h.traffic.filter(|t| t.rate() > 0.0)?;
+                let name = h.host.clone().unwrap_or_else(|| h.ip.to_string());
+                Some((name, t.down_per_sec, t.up_per_sec))
+            })
+            .collect();
+        hosts.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+        hosts.truncate(KEEP);
+        if programs.is_empty() && hosts.is_empty() {
+            return None;
+        }
+        Some(Arc::new(widgets::Moment { programs, hosts }))
+    }
+
+    /// Nobody has touched the keyboard or mouse for five minutes.
+    fn user_idle(&self) -> bool {
+        const IDLE_AFTER: u64 = 300;
+        wiresight_collect::idle_seconds().is_some_and(|s| s >= IDLE_AFTER)
+    }
+
     /// Take the collector's latest snapshot. True if it is new.
     fn pull_snapshot(&mut self) -> bool {
         if self.paused {
@@ -307,10 +378,13 @@ impl App {
         }
         self.snapshot = latest;
         let now = self.now();
+        let moment = self.moment();
         self.history.push_back(Sample {
             at: now,
             down: self.snapshot.net.received_per_sec,
             up: self.snapshot.net.sent_per_sec,
+            idle: self.user_idle(),
+            moment,
         });
         while self
             .history
@@ -360,6 +434,15 @@ impl App {
                     flagged.or(busiest).map(|p| p.info.pid)
                 })
                 .flatten();
+            crate::views::system::tour_step(ctx, name, &mut self.selected);
+            if view == View::Network {
+                App::tour_network(&mut self.network_page);
+            }
+            self.history_page.tab = if name == "connections-map" {
+                crate::views::history::ConnTab::Map
+            } else {
+                crate::views::history::ConnTab::Live
+            };
             tour.shown = true;
             tour.next_at = now + 1.5;
             return;
@@ -392,58 +475,70 @@ impl App {
         self.search.clear();
     }
 
+    /// One tab of the top bar: icon above its name, with an optional count.
     fn nav_button(&mut self, ui: &mut Ui, view: View, count: Option<(usize, Color32)>) {
         let selected = self.view == view;
-        let (rect, response) =
-            ui.allocate_exact_size(Vec2::new(ui.available_width(), 38.0), Sense::click());
+        let label_font = FontId::new(
+            12.5,
+            if selected {
+                theme::semibold()
+            } else {
+                egui::FontFamily::Proportional
+            },
+        );
+        let label_width = ui
+            .painter()
+            .layout_no_wrap(view.label().to_owned(), label_font.clone(), TEXT)
+            .size()
+            .x;
+        let width = (label_width + 26.0).max(70.0);
+        let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(8), ACCENT.gamma_multiply(0.16));
+            painter.rect_filled(rect, CornerRadius::same(10), ACCENT.gamma_multiply(0.30));
         } else if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(8), theme::CARD);
+            painter.rect_filled(rect, CornerRadius::same(10), theme::CARD_HOVER);
         }
-        let color = if selected {
+        let color = if selected || response.hovered() {
             Color32::WHITE
-        } else if response.hovered() {
-            TEXT
         } else {
             MUTED
         };
-        let mut x = rect.left() + 14.0;
-        if self.has_icons {
+        let label_y = if self.has_icons {
             painter.text(
-                egui::pos2(x, rect.center().y),
-                egui::Align2::LEFT_CENTER,
+                egui::pos2(rect.center().x, rect.top() + 19.0),
+                egui::Align2::CENTER_CENTER,
                 view.icon(),
-                FontId::new(15.0, theme::icons()),
-                if selected { ACCENT } else { color },
+                FontId::new(18.0, theme::icons()),
+                if selected { theme::ACCENT_LIGHT } else { color },
             );
-            x += 30.0;
-        }
+            rect.top() + 41.0
+        } else {
+            rect.center().y
+        };
         painter.text(
-            egui::pos2(x, rect.center().y),
-            egui::Align2::LEFT_CENTER,
+            egui::pos2(rect.center().x, label_y),
+            egui::Align2::CENTER_CENTER,
             view.label(),
-            FontId::new(
-                14.0,
-                if selected {
-                    theme::semibold()
-                } else {
-                    egui::FontFamily::Proportional
-                },
-            ),
+            label_font,
             color,
         );
         if let Some((n, tint)) = count.filter(|(n, _)| *n > 0) {
-            let text = n.to_string();
-            let galley = painter.layout_no_wrap(text, FontId::new(11.5, theme::semibold()), tint);
-            let size = galley.size() + Vec2::new(14.0, 5.0);
-            let pill = egui::Rect::from_min_size(
-                egui::pos2(rect.right() - 12.0 - size.x, rect.center().y - size.y / 2.0),
+            // A round badge on the icon's top-right, as on a phone app.
+            let text = if n > 99 {
+                "99+".to_owned()
+            } else {
+                n.to_string()
+            };
+            let galley =
+                painter.layout_no_wrap(text, FontId::new(10.5, theme::semibold()), Color32::WHITE);
+            let size = Vec2::new((galley.size().x + 9.0).max(17.0), 17.0);
+            let badge = egui::Rect::from_min_size(
+                egui::pos2(rect.center().x + 7.0, rect.top() + 4.0),
                 size,
             );
-            painter.rect_filled(pill, CornerRadius::same(99), tint.gamma_multiply(0.18));
-            painter.galley(pill.min + Vec2::new(7.0, 2.5), galley, tint);
+            painter.rect_filled(badge, CornerRadius::same(99), tint);
+            painter.galley(badge.center() - galley.size() / 2.0, galley, Color32::WHITE);
         }
         if response.clicked() {
             self.view = view;
@@ -451,28 +546,8 @@ impl App {
         response.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
 
+    /// The top bar: name, tabs, and status on the right.
     fn nav(&mut self, ui: &mut Ui) {
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
-            // A small mark: two traffic lines inside a rounded square.
-            let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(6), ACCENT.gamma_multiply(0.22));
-            let y = rect.center().y;
-            p.line(
-                vec![
-                    egui::pos2(rect.left() + 4.0, y + 3.0),
-                    egui::pos2(rect.left() + 9.0, y - 4.0),
-                    egui::pos2(rect.left() + 13.0, y + 1.0),
-                    egui::pos2(rect.right() - 4.0, y - 5.0),
-                ],
-                egui::Stroke::new(1.8, ACCENT),
-            );
-            ui.label(RichText::new(APP_NAME).size(16.0).family(theme::semibold()));
-        });
-        ui.add_space(18.0);
-
         let signs = crate::views::alerts::groups(&self.snapshot, &self.prefs.alerts);
         let unread = self.alert_state.engine.unacknowledged();
         let alerts = signs.iter().filter(|g| g.worst >= Severity::Alert).count();
@@ -482,71 +557,113 @@ impl App {
             .count();
         let attention = if alerts > 0 {
             Some((alerts + unread, theme::ALERT))
-        } else if warnings + unread > 0 {
-            Some((warnings + unread, theme::WARNING))
         } else {
-            Some((0, theme::WARNING))
+            Some((warnings + unread, theme::WARNING))
         };
-        ui.spacing_mut().item_spacing.y = 4.0;
-        for view in View::ALL {
-            if view == View::Settings {
-                ui.add_space(10.0);
-                let (line, _) =
-                    ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(line, 0, BORDER);
-                ui.add_space(10.0);
-            }
-            let count = if view == View::Alerts {
-                attention
-            } else {
-                None
-            };
-            self.nav_button(ui, view, count);
-        }
 
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            let (text, color, tip) = if self.snapshot.traffic_source.is_measuring() {
-                (
-                    "Measuring traffic",
-                    theme::OK,
-                    "Running as administrator: traffic is counted per program and per connection."
-                        .to_owned(),
-                )
-            } else {
-                (
-                    "Traffic per program off",
-                    theme::WARNING,
-                    match &self.snapshot.traffic_source {
-                        wiresight_core::TrafficSource::Unavailable { reason } => reason.clone(),
-                        wiresight_core::TrafficSource::Measuring => String::new(),
-                    },
-                )
-            };
-            let response = ui
-                .horizontal(|ui| {
-                    ui.add_space(8.0);
-                    widgets::dot(ui, color);
-                    ui.label(widgets::small(text));
-                })
-                .response
-                .interact(Sense::click())
-                .on_hover_text(format!("{tip}\nClick for details."));
-            if response.clicked() {
-                self.view = View::Settings;
-            }
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                widgets::dot(ui, theme::OK);
-                ui.label(widgets::small("Local only"));
-            })
-            .response
-            .on_hover_text(
-                "Nothing leaves this computer unless you turn it on: VirusTotal checks \
-                 (file hashes only), address databases and registration lookups, \
-                 internet tests, active network scans (your own network only) and \
-                 reverse DNS lookups. Settings says what each one sends and to whom.",
+        ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            // The mark: a traffic line in a rounded square.
+            ui.add_space(6.0);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+            let p = ui.painter();
+            p.rect_filled(rect, CornerRadius::same(8), theme::UP);
+            p.rect_filled(
+                egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
+                CornerRadius {
+                    nw: 8,
+                    ne: 8,
+                    sw: 0,
+                    se: 0,
+                },
+                theme::DOWN,
             );
+            let y = rect.center().y;
+            p.line(
+                vec![
+                    egui::pos2(rect.left() + 5.0, y + 4.0),
+                    egui::pos2(rect.left() + 11.0, y - 5.0),
+                    egui::pos2(rect.left() + 16.0, y + 2.0),
+                    egui::pos2(rect.right() - 5.0, y - 6.0),
+                ],
+                egui::Stroke::new(2.2, Color32::WHITE),
+            );
+            ui.add_space(4.0);
+            ui.label(RichText::new(APP_NAME).size(17.0).family(theme::semibold()));
+            ui.add_space(22.0);
+
+            for view in View::ALL {
+                if view == View::Settings {
+                    continue;
+                }
+                let count = if view == View::Alerts {
+                    attention
+                } else {
+                    None
+                };
+                self.nav_button(ui, view, count);
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                self.nav_button(ui, View::Settings, None);
+                ui.add_space(4.0);
+                let measuring = self.snapshot.traffic_source.is_measuring();
+                let (color, tip) = if measuring {
+                    (
+                        theme::OK,
+                        "Measuring traffic: running as administrator, so traffic is counted \
+                         per program and per connection."
+                            .to_owned(),
+                    )
+                } else {
+                    (
+                        theme::WARNING,
+                        match &self.snapshot.traffic_source {
+                            wiresight_core::TrafficSource::Unavailable { reason } => {
+                                format!("Traffic per program is off: {reason}")
+                            }
+                            wiresight_core::TrafficSource::Measuring => String::new(),
+                        },
+                    )
+                };
+                let response = ui
+                    .allocate_ui_with_layout(
+                        Vec2::new(170.0, 48.0),
+                        Layout::top_down(Align::Max),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
+                            ui.horizontal(|ui| {
+                                widgets::dot(ui, theme::OK);
+                                ui.label(widgets::small("Local only"));
+                            })
+                            .response
+                            .on_hover_text(
+                                "Nothing leaves this computer unless you turn it on: VirusTotal \
+                             checks (file hashes only), address databases and registration \
+                             lookups, internet tests, active network scans (your own network \
+                             only) and reverse DNS lookups. Settings says what each one sends \
+                             and to whom.",
+                            );
+                            ui.horizontal(|ui| {
+                                widgets::dot(ui, color);
+                                ui.label(widgets::small(if measuring {
+                                    "Per-program traffic"
+                                } else {
+                                    "Per-program traffic off"
+                                }));
+                            })
+                            .response
+                        },
+                    )
+                    .inner
+                    .interact(Sense::click())
+                    .on_hover_text(format!("{tip}\nClick for details."));
+                if response.clicked() {
+                    self.settings_section = crate::views::settings::Section::Traffic;
+                    self.view = View::Settings;
+                }
+            });
         });
     }
 
@@ -635,26 +752,36 @@ impl eframe::App for App {
         self.sync_prefs();
         let fresh = self.pull_snapshot();
         let ctx = ui.ctx().clone();
+        crate::icons::set_enabled(&ctx, self.prefs.appearance.program_icons);
+        crate::icons::learn(&ctx, &self.snapshot);
+        self.shell_tick(&ctx);
+        self.data_plan_tick(fresh);
         self.run_alerts(&ctx, fresh);
+        self.popups(&ctx);
         self.firewall_tick(&ctx);
         self.network_tick(&ctx);
         self.internet_tick(&ctx);
         self.remote_tick(&ctx);
+        self.monitors_tick(&ctx);
         self.run_tour(ui.ctx());
         self.show_toast(&ui.ctx().clone());
 
-        egui::Panel::left("nav")
-            .exact_size(216.0)
+        egui::Panel::top("nav")
+            .exact_size(72.0)
             .resizable(false)
             .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(SURFACE)
-                    .inner_margin(Margin::symmetric(12, 16)),
+                    .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| self.nav(ui));
 
-        let detail_views = matches!(self.view, View::Processes | View::Connections);
+        let detail_views = match self.view {
+            View::Processes => true,
+            View::Connections => self.history_page.tab == crate::views::history::ConnTab::Live,
+            _ => false,
+        };
         if let Some(pid) = self.selected.filter(|_| detail_views) {
             egui::Panel::right("detail")
                 .exact_size(384.0)
@@ -676,6 +803,7 @@ impl eframe::App for App {
                 View::Firewall => self.firewall(ui),
                 View::Network => self.network(ui),
                 View::Internet => self.internet(ui),
+                View::Reports => self.reports(ui),
                 View::Processes => self.processes(ui),
                 View::Connections => self.connections(ui),
                 View::Alerts => self.alerts(ui),

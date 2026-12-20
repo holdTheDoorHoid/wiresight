@@ -380,6 +380,9 @@ pub struct Snapshot {
     pub remote_hosts: Vec<RemoteHost>,
     /// The app runs with administrator rights.
     pub elevated: bool,
+    /// Processor, memory, disk and graphics use.
+    #[serde(default)]
+    pub resources: crate::resources::Resources,
 }
 
 impl Snapshot {
