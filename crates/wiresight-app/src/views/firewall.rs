@@ -5,6 +5,7 @@
 //! threat lists in `firewall/threats.rs`.
 
 mod ask;
+mod bulk;
 mod cleanup;
 mod learning;
 mod networks;
@@ -278,6 +279,7 @@ enum Confirm {
     /// Blocking a program that ships with Windows.
     BlockSystem(Rule),
     Delete(u64, String),
+    DeleteMany(Vec<u64>),
     Emergency,
     Lockdown,
     Ask,
@@ -429,6 +431,12 @@ pub(crate) struct Page {
     new_profile: String,
     /// The per-program settings panel, while open.
     program_panel: Option<program::Panel>,
+    /// Rules ticked for a bulk action.
+    selected_rules: std::collections::BTreeSet<u64>,
+    /// Lines of the blocked list ticked for a bulk action.
+    selected_blocked: Vec<Blocked>,
+    /// How long rules made or changed by a bulk action last.
+    bulk_length: Length,
 }
 
 impl Page {
@@ -475,6 +483,9 @@ impl Page {
             ask_publishers: HashMap::new(),
             new_profile: String::new(),
             program_panel: None,
+            selected_rules: Default::default(),
+            selected_blocked: Vec::new(),
+            bulk_length: Length::Always,
         };
         page.refresh();
         page
@@ -1328,6 +1339,13 @@ impl App {
             Confirm::Delete(_, summary) => {
                 ("Delete this rule?".to_owned(), summary.clone(), "Delete")
             }
+            Confirm::DeleteMany(ids) => (
+                format!("Delete {} rules?", ids.len()),
+                "The selected rules are removed for good, from the list and from Windows. To \
+                 stop them for a while instead, turn them off."
+                    .to_owned(),
+                "Delete",
+            ),
             Confirm::Emergency => (
                 "Remove all Wiresight rules from Windows?".to_owned(),
                 "Every Wiresight filter is removed from Windows, the mode goes back to Normal \
@@ -1399,6 +1417,13 @@ impl App {
                     fw.remove_rule(id);
                 }
                 self.notify("Rule deleted");
+            }
+            Confirm::DeleteMany(ids) => {
+                if let Some(fw) = self.firewall_handle() {
+                    fw.remove_rules(&ids);
+                }
+                self.firewall_page.selected_rules.clear();
+                self.notify(format!("{} rules deleted", ids.len()));
             }
             Confirm::Emergency => {
                 if let Some(fw) = self.firewall_handle() {
@@ -1872,6 +1897,8 @@ impl App {
         if program_settings {
             self.firewall_program_open(Path::new(""));
         }
+        ui.add_space(6.0);
+        self.firewall_rules_bulk_bar(ui);
         let page = &mut self.firewall_page;
         ui.add_space(6.0);
 
@@ -1934,7 +1961,11 @@ impl App {
             .id_salt("firewall-rules")
             .vscroll(false)
             .cell_layout(Layout::left_to_right(Align::Center));
-        let mut table = table;
+        let mut selected = page.selected_rules.clone();
+        let shown: Vec<u64> = rows.iter().map(|r| r.id).collect();
+        let all = shown.iter().all(|id| selected.contains(id));
+        let any = shown.iter().any(|id| selected.contains(id));
+        let mut table = table.column(Column::exact(26.0));
         for col in RuleCol::ALL {
             table = table.column(if *col == RuleCol::Rule {
                 Column::remainder().at_least(220.0).clip(true)
@@ -1945,6 +1976,11 @@ impl App {
         table
             .column(Column::exact(140.0))
             .header(30.0, |mut header| {
+                header.col(|ui| match bulk::select_all(ui, all, any) {
+                    Some(true) => selected.extend(shown.iter().copied()),
+                    Some(false) => selected.retain(|id| !shown.contains(id)),
+                    None => {}
+                });
                 for &col in RuleCol::ALL {
                     header.col(|ui| widgets::sort_header(ui, col, &mut sort, has_icons));
                 }
@@ -1953,6 +1989,20 @@ impl App {
             .body(|body| {
                 body.rows(ROW_HEIGHT + 6.0, rows.len(), |mut row| {
                     let rule = rows[row.index()];
+                    row.col(|ui| {
+                        let mut on = selected.contains(&rule.id);
+                        if ui
+                            .checkbox(&mut on, "")
+                            .on_hover_text("Select for a bulk action")
+                            .changed()
+                        {
+                            if on {
+                                selected.insert(rule.id);
+                            } else {
+                                selected.remove(&rule.id);
+                            }
+                        }
+                    });
                     let elsewhere = !rule.in_profile(Some(page.file.profiles.active));
                     let waiting = rule
                         .remote
@@ -2056,6 +2106,7 @@ impl App {
             });
         let page = &mut self.firewall_page;
         page.sort = sort;
+        page.selected_rules = selected;
         if let Some(rule) = edit {
             page.form = Some(Form::from_rule(&rule, true));
         }
@@ -2072,8 +2123,10 @@ impl App {
 
     fn firewall_blocked(&mut self, ui: &mut Ui) {
         let now = App::wall_clock();
+        self.firewall_blocked_bulk_bar(ui);
         let page = &self.firewall_page;
         let file = page.file.clone();
+        let mut selected = page.selected_blocked.clone();
         let mut blocked = page.blocked.clone();
         blocked.sort_by_key(|b| std::cmp::Reverse(b.last));
         let mut add: Option<Rule> = None;
@@ -2183,10 +2236,15 @@ impl App {
                 ui.label(widgets::muted("Nothing blocked yet."));
                 return;
             }
+            let all = blocked
+                .iter()
+                .all(|b| selected.iter().any(|s| s.same_group(b)));
+            let any = !selected.is_empty();
             TableBuilder::new(ui)
                 .id_salt("firewall-blocked")
                 .vscroll(false)
                 .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(26.0))
                 .column(
                     Column::initial(170.0)
                         .at_least(90.0)
@@ -2205,6 +2263,11 @@ impl App {
                 .column(Column::remainder().at_least(160.0).clip(true))
                 .column(Column::exact(150.0))
                 .header(28.0, |mut header| {
+                    header.col(|ui| match bulk::select_all(ui, all, any) {
+                        Some(true) => selected = blocked.clone(),
+                        Some(false) => selected.clear(),
+                        None => {}
+                    });
                     for heading in [
                         "Program",
                         "Address",
@@ -2222,6 +2285,21 @@ impl App {
                 .body(|body| {
                     body.rows(ROW_HEIGHT, blocked.len(), |mut row| {
                         let entry = &blocked[row.index()];
+                        row.col(|ui| {
+                            let was = selected.iter().any(|s| s.same_group(entry));
+                            let mut on = was;
+                            if ui
+                                .checkbox(&mut on, "")
+                                .on_hover_text("Select for a bulk action")
+                                .changed()
+                            {
+                                if on {
+                                    selected.push(entry.clone());
+                                } else {
+                                    selected.retain(|s| !s.same_group(entry));
+                                }
+                            }
+                        });
                         row.col(|ui| {
                             let label =
                                 ui.add(egui::Label::new(entry.name()).selectable(false).truncate());
@@ -2306,6 +2384,7 @@ impl App {
                 });
         });
 
+        self.firewall_page.selected_blocked = selected;
         if let Some(rule) = add {
             self.firewall_add(rule, true);
         }

@@ -706,6 +706,36 @@ impl Firewall {
         self.shared.changed();
     }
 
+    /// Forget these lines of the blocked-connection list.
+    pub fn forget_entries(&self, entries: &[Blocked]) {
+        lock(&self.shared.log).forget_entries(entries);
+        self.shared.changed();
+    }
+
+    /// Change several rules at once: `change` runs on each rule in `ids`.
+    pub fn update_rules(&self, ids: &[u64], mut change: impl FnMut(&mut Rule)) {
+        self.update(|file| {
+            for id in ids {
+                if let Some(rule) = file.rule_mut(*id) {
+                    change(rule);
+                }
+            }
+        });
+    }
+
+    /// Remove several rules at once.
+    pub fn remove_rules(&self, ids: &[u64]) {
+        self.update(|file| {
+            for id in ids {
+                file.remove(*id);
+            }
+        });
+        let mut log = lock(&self.shared.log);
+        for id in ids {
+            log.forget_cause(Cause::Rule(*id));
+        }
+    }
+
     /// Forget a program's blocked connections (for example once allowed).
     pub fn forget_blocked(&self, program: &Path) {
         lock(&self.shared.log).forget_program(program);
