@@ -19,7 +19,13 @@ cloud service behind it.
   connected programs, top remote hosts, ports open to the network, and
   network adapters.
 The window has six tabs: Overview, Usage, Alerts & Reports, Firewall,
-Network and Internet, plus Settings.
+Network and Internet, plus Settings. Settings › Display offers five colour
+themes: Dark, Light, Classic, Slate and High contrast.
+
+On Usage, *Customize* hides the headline figures, the chart or the extra
+section, picks the program list's columns (firewall status with a menu to
+allow or block, in and out connections, pattern, trend, now, downloaded,
+uploaded, total), and draws the trend column as a line or as candles.
 
 - **Usage** – one chart and one list of programs. Click a program to open it
   and see who it talks to now: address or host name, country, network, port

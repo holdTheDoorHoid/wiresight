@@ -36,9 +36,9 @@ impl App {
         let mut start = false;
         let mut stop = None;
         match learning {
-            Some(l) => notice(ui, theme::ACCENT, |ui| {
+            Some(l) => notice(ui, theme::accent(), |ui| {
                 ui.horizontal(|ui| {
-                    widgets::dot(ui, theme::ACCENT);
+                    widgets::dot(ui, theme::accent());
                     ui.label(widgets::strong("Learning mode is on"));
                     ui.label(widgets::muted(format!(
                         "{} · {learned} program rule{} learned",
@@ -129,7 +129,7 @@ impl App {
         if let Some(since) = self.firewall_page.review_since {
             let count = file.learned_since(since).count();
             let mut done = false;
-            notice(ui, theme::NOTICE, |ui| {
+            notice(ui, theme::notice(), |ui| {
                 ui.label(widgets::strong(format!(
                     "Learning ended: {count} rule{} added",
                     if count == 1 { "" } else { "s" }
@@ -311,10 +311,10 @@ fn profile_row(
             name.on_hover_text(p.display().to_string());
         }
         if profile.recommended {
-            widgets::badge(ui, "Recommended", ALLOW);
+            widgets::badge(ui, "Recommended", allow());
         }
         if trust == Some(Trust::NameOnly) {
-            widgets::badge(ui, "Not signed by its publisher", theme::WARNING);
+            widgets::badge(ui, "Not signed by its publisher", theme::warning());
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let button = ui.small_button("Add rules");
@@ -340,7 +340,7 @@ fn profile_row(
                 ""
             }
         ))
-        .color(MUTED),
+        .color(theme::muted()),
     );
     ui.add_space(4.0);
     clicked

@@ -19,7 +19,7 @@ use wiresight_collect::quality::tools::Job;
 
 use super::internet::{card_title, dash, heading, ms, pct, quality_color, sends, when};
 use crate::app::App;
-use crate::theme::{self, FAINT};
+use crate::theme;
 use crate::widgets::{self, card};
 
 /// State of the DNS tools kept between frames.
@@ -59,11 +59,11 @@ enum Tone {
 impl Tone {
     fn color(self) -> Color32 {
         match self {
-            Tone::Good => theme::OK,
-            Tone::Warn => theme::WARNING,
-            Tone::Bad => theme::ALERT,
-            Tone::Info => theme::NOTICE,
-            Tone::Unknown => FAINT,
+            Tone::Good => theme::ok(),
+            Tone::Warn => theme::warning(),
+            Tone::Bad => theme::alert(),
+            Tone::Info => theme::notice(),
+            Tone::Unknown => theme::faint(),
         }
     }
 }
@@ -127,19 +127,21 @@ fn status_grid(ui: &mut Ui, findings: &[Finding]) {
 
 fn yes_no(value: Option<bool>, yes: &str, no: &str) -> RichText {
     match value {
-        Some(true) => RichText::new(yes).color(theme::OK),
-        Some(false) => RichText::new(no).color(theme::WARNING),
+        Some(true) => RichText::new(yes).color(theme::ok()),
+        Some(false) => RichText::new(no).color(theme::warning()),
         None => dash(),
     }
 }
 
 fn encrypted_text(e: &Encrypted) -> RichText {
     match e {
-        Encrypted::NotChecked => RichText::new("not offered").color(FAINT),
-        Encrypted::Works { ms: t } => RichText::new(format!("works ({})", ms(*t))).color(theme::OK),
-        Encrypted::PortOpen => RichText::new("port 853 open").color(theme::NOTICE),
-        Encrypted::PortClosed => RichText::new("not offered").color(FAINT),
-        Encrypted::Failed(e) => RichText::new(format!("failed: {e}")).color(theme::WARNING),
+        Encrypted::NotChecked => RichText::new("not offered").color(theme::faint()),
+        Encrypted::Works { ms: t } => {
+            RichText::new(format!("works ({})", ms(*t))).color(theme::ok())
+        }
+        Encrypted::PortOpen => RichText::new("port 853 open").color(theme::notice()),
+        Encrypted::PortClosed => RichText::new("not offered").color(theme::faint()),
+        Encrypted::Failed(e) => RichText::new(format!("failed: {e}")).color(theme::warning()),
     }
 }
 
@@ -549,10 +551,10 @@ impl App {
                     egui::TextEdit::singleline(text)
                         .hint_text("such as 9.9.9.9")
                         .desired_width(200.0)
-                        .text_color_opt((!valid).then_some(theme::WARNING)),
+                        .text_color_opt((!valid).then_some(theme::warning())),
                 );
                 if !valid {
-                    ui.label(widgets::small("not an IP address").color(theme::WARNING));
+                    ui.label(widgets::small("not an IP address").color(theme::warning()));
                 }
             });
             ui.add_space(4.0);
@@ -581,7 +583,7 @@ impl App {
                 }
             });
             if state.running {
-                widgets::bar(ui, state.fraction, theme::ACCENT);
+                widgets::bar(ui, state.fraction, theme::accent());
             }
         });
         if start {
@@ -664,10 +666,10 @@ impl App {
                             }
                             ui.label(RichText::new(server.address.as_str()).monospace());
                             let color = match server.kind {
-                                ServerKind::Router | ServerKind::ThisPc => theme::ACCENT,
-                                ServerKind::Local => theme::NOTICE,
-                                ServerKind::Placeholder => FAINT,
-                                ServerKind::Public => theme::UP,
+                                ServerKind::Router | ServerKind::ThisPc => theme::accent(),
+                                ServerKind::Local => theme::notice(),
+                                ServerKind::Placeholder => theme::faint(),
+                                ServerKind::Public => theme::outgoing(),
                             };
                             ui.scope(|ui| widgets::badge(ui, server.kind.label(), color))
                                 .response
@@ -761,7 +763,7 @@ impl App {
                             Some(name) => {
                                 ui.label(RichText::new(name.as_str()).monospace().size(12.0));
                                 if e.ptr_confirmed {
-                                    ui.label(RichText::new("✔").color(theme::OK))
+                                    ui.label(RichText::new("✔").color(theme::ok()))
                                         .on_hover_text("The name points back at this address.");
                                 }
                             }
@@ -855,7 +857,7 @@ impl App {
                 }
             });
             if state.running {
-                widgets::bar(ui, state.fraction, theme::ACCENT);
+                widgets::bar(ui, state.fraction, theme::accent());
             }
         });
         if start {
@@ -898,9 +900,9 @@ impl App {
 fn verdict_text(case: Option<&dnscheck::DnssecCase>) -> RichText {
     let Some(case) = case else { return dash() };
     match case.verdict() {
-        Verdict::Pass => RichText::new("PASS").color(theme::OK).strong(),
-        Verdict::Fail => RichText::new("FAIL").color(theme::ALERT).strong(),
-        Verdict::Unknown => RichText::new("no answer").color(FAINT),
+        Verdict::Pass => RichText::new("PASS").color(theme::ok()).strong(),
+        Verdict::Fail => RichText::new("FAIL").color(theme::alert()).strong(),
+        Verdict::Unknown => RichText::new("no answer").color(theme::faint()),
     }
 }
 
@@ -1012,7 +1014,7 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                             "Test lookups answered",
                             &|s| match &s.error {
                                 Some(e) if s.answered == 0 => {
-                                    RichText::new(e.as_str()).color(theme::ALERT)
+                                    RichText::new(e.as_str()).color(theme::alert())
                                 }
                                 _ => RichText::new(format!("{} of {}", s.answered, s.sent)),
                             },
@@ -1024,10 +1026,12 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                             &|s| s.rtt_ms.map_or_else(dash, |v| RichText::new(ms(v))),
                         );
                         row(ui, "DNSSEC", "", &|s| match s.dnssec_summary() {
-                            Dnssec::Validates => RichText::new("checks").color(theme::OK),
-                            Dnssec::Unmarked => RichText::new("refuses forgeries").color(theme::OK),
-                            Dnssec::Partial => RichText::new("partly").color(theme::WARNING),
-                            Dnssec::No => RichText::new("does not check").color(theme::ALERT),
+                            Dnssec::Validates => RichText::new("checks").color(theme::ok()),
+                            Dnssec::Unmarked => {
+                                RichText::new("refuses forgeries").color(theme::ok())
+                            }
+                            Dnssec::Partial => RichText::new("partly").color(theme::warning()),
+                            Dnssec::No => RichText::new("does not check").color(theme::alert()),
                             Dnssec::Unknown => dash(),
                         });
                         row(
@@ -1042,7 +1046,7 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                                 };
                                 let text = format!("{} / {}", one(s.ipv4), one(s.ipv6));
                                 if s.ipv6 == Some(false) || s.ipv4 == Some(false) {
-                                    RichText::new(text).color(theme::WARNING)
+                                    RichText::new(text).color(theme::warning())
                                 } else {
                                     RichText::new(text)
                                 }
@@ -1066,8 +1070,8 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                             "Made-up names",
                             "Names that do not exist should come back \"no such name\"",
                             &|s| match s.hijack {
-                                Some(true) => RichText::new("redirected").color(theme::ALERT),
-                                Some(false) => RichText::new("honest").color(theme::OK),
+                                Some(true) => RichText::new("redirected").color(theme::alert()),
+                                Some(false) => RichText::new("honest").color(theme::ok()),
                                 None => dash(),
                             },
                         );
@@ -1090,7 +1094,7 @@ fn check_details(ui: &mut Ui, result: &CheckResult) {
                                 let text =
                                     format!("{} / {}", one(s.ports_random), one(s.ids_random));
                                 if s.ports_random == Some(false) || s.ids_random == Some(false) {
-                                    RichText::new(text).color(theme::ALERT)
+                                    RichText::new(text).color(theme::alert())
                                 } else {
                                     RichText::new(text)
                                 }
@@ -1197,7 +1201,7 @@ fn provider_table(ui: &mut Ui, run: &ProviderRun, ranking: Ranking) {
                 ui.painter().rect_filled(
                     rect,
                     CornerRadius::same(3),
-                    theme::BORDER.gamma_multiply(0.6),
+                    theme::border().gamma_multiply(0.6),
                 );
                 if let Some(v) = value(r) {
                     let mut filled = rect;
@@ -1208,7 +1212,7 @@ fn provider_table(ui: &mut Ui, run: &ProviderRun, ranking: Ranking) {
                 }
                 match &r.error {
                     Some(e) if r.median_ms.is_none() => {
-                        ui.label(RichText::new(e.as_str()).color(theme::ALERT));
+                        ui.label(RichText::new(e.as_str()).color(theme::alert()));
                         ui.label("");
                         ui.label("");
                         ui.label("");
@@ -1217,9 +1221,9 @@ fn provider_table(ui: &mut Ui, run: &ProviderRun, ranking: Ranking) {
                         ui.label(r.median_ms.map_or_else(dash, |v| RichText::new(ms(v))));
                         let rel = r.reliability();
                         ui.label(RichText::new(pct(rel)).color(if rel < 0.99 {
-                            theme::WARNING
+                            theme::warning()
                         } else {
-                            theme::TEXT
+                            theme::text()
                         }));
                         ui.label(widgets::small(format!(
                             "{} of {}",

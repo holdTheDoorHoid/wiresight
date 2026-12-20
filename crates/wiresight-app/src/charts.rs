@@ -12,21 +12,23 @@ use wiresight_collect::usage_chart::{Candle, ChartBucket, ChartBuilder, Heatmap}
 
 use crate::format;
 use crate::prefs::ChartStyle;
-use crate::theme::{self, BORDER, FAINT, MUTED};
+use crate::theme;
 use crate::widgets::{self, area, axis_max, hover_tip};
 
 /// Programs shown by name in the programs style; the rest are "Other".
 const TOP_PROGRAMS: usize = 5;
 
 /// Colours of the busiest programs, then "Other".
-const PROGRAM_COLORS: [Color32; TOP_PROGRAMS + 1] = [
-    theme::ACCENT,
-    theme::WARNING,
-    theme::OK,
-    Color32::from_rgb(196, 132, 236),
-    theme::ALERT,
-    FAINT,
-];
+fn program_colors() -> [Color32; TOP_PROGRAMS + 1] {
+    [
+        theme::accent(),
+        theme::warning(),
+        theme::ok(),
+        Color32::from_rgb(196, 132, 236),
+        theme::alert(),
+        theme::faint(),
+    ]
+}
 
 /// Small segmented buttons to switch the chart style, for a row laid out
 /// right to left.
@@ -264,14 +266,17 @@ pub(crate) fn usage_chart(
         painter.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, BORDER.gamma_multiply(if base { 1.3 } else { 0.7 })),
+            Stroke::new(
+                1.0,
+                theme::border().gamma_multiply(if base { 1.3 } else { 0.7 }),
+            ),
         );
         painter.text(
             Pos2::new(plot.left() - 10.0, y),
             Align2::RIGHT_CENTER,
             axis.label(value),
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
 
@@ -285,7 +290,7 @@ pub(crate) fn usage_chart(
         painter.vline(
             x,
             plot.y_range(),
-            Stroke::new(1.0, BORDER.gamma_multiply(0.35)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.35)),
         );
         let label = if tick >= 86_400 {
             day(at, chart.tz_minutes)
@@ -297,7 +302,7 @@ pub(crate) fn usage_chart(
             Align2::CENTER_TOP,
             label,
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
         t += tick as i64;
     }
@@ -322,13 +327,13 @@ pub(crate) fn usage_chart(
         .iter()
         .find(|b| selected.is_some_and(|(s, e)| b.start == s && b.end == e))
     {
-        painter.rect_filled(column(b), 0, theme::ACCENT.gamma_multiply(0.14));
+        painter.rect_filled(column(b), 0, theme::accent().gamma_multiply(0.14));
     }
     if let Some(i) = hovered {
         painter.rect_filled(
             column(&chart.buckets[i]),
             0,
-            theme::ACCENT.gamma_multiply(0.07),
+            theme::accent().gamma_multiply(0.07),
         );
     }
 
@@ -338,7 +343,7 @@ pub(crate) fn usage_chart(
             Align2::CENTER_CENTER,
             "No traffic recorded in this window yet",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
     } else {
         let clip = painter.with_clip_rect(plot.expand(1.0));
@@ -465,7 +470,7 @@ fn candle(
     painter.hline(
         egui::Rangef::new(x - width / 2.0, x + width / 2.0),
         y_of(c.median),
-        Stroke::new(1.5, theme::TEXT),
+        Stroke::new(1.5, theme::text()),
     );
 }
 
@@ -512,7 +517,7 @@ fn program_areas(
             .zip(&index)
             .map(|(low, &i)| low + values.get(i).copied().unwrap_or(0.0))
             .collect();
-        let color = PROGRAM_COLORS[if layer == layers { TOP_PROGRAMS } else { layer }];
+        let color = program_colors()[if layer == layers { TOP_PROGRAMS } else { layer }];
         let mut mesh = Mesh::default();
         let fill = color.gamma_multiply(0.45);
         for (i, x) in xs.iter().enumerate() {
@@ -541,12 +546,12 @@ fn legend(ui: &mut Ui, chart: &UsageChart, style: ChartStyle) {
         ui.add_space(62.0);
         if style == ChartStyle::Programs {
             for (i, p) in chart.programs.iter().take(TOP_PROGRAMS).enumerate() {
-                widgets::dot(ui, PROGRAM_COLORS[i]);
+                widgets::dot(ui, program_colors()[i]);
                 ui.label(widgets::small(p.name.as_str()));
                 ui.add_space(6.0);
             }
             if chart.programs.len() > TOP_PROGRAMS || chart.programs.is_empty() {
-                widgets::dot(ui, PROGRAM_COLORS[TOP_PROGRAMS]);
+                widgets::dot(ui, program_colors()[TOP_PROGRAMS]);
                 ui.label(widgets::small("Other"));
             }
         } else {
@@ -569,7 +574,7 @@ fn legend(ui: &mut Ui, chart: &UsageChart, style: ChartStyle) {
                 _ => String::new(),
             };
             if !note.is_empty() {
-                ui.label(RichText::new(note).size(11.5).color(FAINT))
+                ui.label(RichText::new(note).size(11.5).color(theme::faint()))
                     .on_hover_text(style.explain());
             }
         }
@@ -609,7 +614,7 @@ fn heatmap(
             Align2::LEFT_CENTER,
             day(row.start + 3600, tz),
             FontId::proportional(11.5),
-            MUTED,
+            theme::muted(),
         );
         for (hour, &(d, u)) in row.hours.iter().enumerate() {
             let rect = Rect::from_min_size(
@@ -617,11 +622,11 @@ fn heatmap(
                 Vec2::new(cell_w - 2.0, cell_h - 2.0),
             );
             let color = match hour_range(r, hour) {
-                None => BORDER.gamma_multiply(0.15),
-                Some(_) if d + u == 0 => BORDER.gamma_multiply(0.45),
+                None => theme::border().gamma_multiply(0.15),
+                Some(_) if d + u == 0 => theme::border().gamma_multiply(0.45),
                 Some(_) => {
                     let t = ((d + u) as f64 / peak).sqrt() as f32;
-                    lerp(BORDER, theme::ACCENT, 0.15 + 0.85 * t)
+                    lerp(theme::border(), theme::accent(), 0.15 + 0.85 * t)
                 }
             };
             painter.rect_filled(rect, CornerRadius::same(3), color);
@@ -629,7 +634,7 @@ fn heatmap(
                 painter.rect_stroke(
                     rect,
                     CornerRadius::same(3),
-                    Stroke::new(1.5, theme::TEXT),
+                    Stroke::new(1.5, theme::text()),
                     StrokeKind::Inside,
                 );
             }
@@ -644,7 +649,7 @@ fn heatmap(
             Align2::LEFT_TOP,
             format!("{hour:02}:00"),
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
     let mut clicked = None;
@@ -676,7 +681,7 @@ fn heatmap(
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(2),
-                lerp(BORDER, theme::ACCENT, 0.15 + 0.85 * t),
+                lerp(theme::border(), theme::accent(), 0.15 + 0.85 * t),
             );
         }
         ui.label(widgets::small("More"));
@@ -684,7 +689,7 @@ fn heatmap(
         ui.label(
             RichText::new("Each square is one hour, in local time")
                 .size(11.5)
-                .color(FAINT),
+                .color(theme::faint()),
         );
     });
     clicked

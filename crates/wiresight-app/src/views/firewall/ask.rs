@@ -18,18 +18,18 @@ const GAP: f32 = 10.0;
 /// colour.
 fn publisher(signature: Option<&SignatureStatus>) -> (String, Color32) {
     match signature {
-        Some(SignatureStatus::Signed { subject, .. }) => (format!("Signed by {subject}"), ALLOW),
+        Some(SignatureStatus::Signed { subject, .. }) => (format!("Signed by {subject}"), allow()),
         Some(SignatureStatus::Unsigned) => (
             "Not signed: the publisher cannot be confirmed".to_owned(),
-            theme::WARNING,
+            theme::warning(),
         ),
         Some(SignatureStatus::Invalid { .. }) => (
             "The signature does not check out: be careful".to_owned(),
-            BLOCK,
+            block(),
         ),
-        Some(SignatureStatus::Pending) => ("Checking the signature…".to_owned(), MUTED),
+        Some(SignatureStatus::Pending) => ("Checking the signature…".to_owned(), theme::muted()),
         Some(SignatureStatus::Unavailable { .. }) | None => {
-            ("Publisher not known".to_owned(), MUTED)
+            ("Publisher not known".to_owned(), theme::muted())
         }
     }
 }
@@ -60,8 +60,8 @@ pub(super) fn question_card(
     let mut answer = None;
     let (who, who_color) = publisher(signature);
     Frame::new()
-        .fill(theme::POPUP)
-        .stroke(Stroke::new(1.0, theme::WARNING.gamma_multiply(0.7)))
+        .fill(theme::popup())
+        .stroke(Stroke::new(1.0, theme::warning().gamma_multiply(0.7)))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -71,7 +71,7 @@ pub(super) fn question_card(
                 ui.label(
                     RichText::new("Wiresight · Ask to connect")
                         .size(12.0)
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let left = question.left(now);
@@ -96,7 +96,7 @@ pub(super) fn question_card(
                 egui::Label::new(
                     RichText::new(format!("wants to connect to {}", question.place()))
                         .size(12.5)
-                        .color(theme::TEXT),
+                        .color(theme::text()),
                 )
                 .truncate(),
             )
@@ -104,14 +104,14 @@ pub(super) fn question_card(
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 if ui
-                    .button(RichText::new("Allow").color(ALLOW))
+                    .button(RichText::new("Allow").color(allow()))
                     .on_hover_text("Let this program connect from now on (an Allow rule)")
                     .clicked()
                 {
                     answer = Some(Answer::Allow);
                 }
                 if ui
-                    .button(RichText::new("Block").color(BLOCK))
+                    .button(RichText::new("Block").color(block()))
                     .on_hover_text("Keep it off the network from now on (a Block rule)")
                     .clicked()
                 {
@@ -352,7 +352,7 @@ impl App {
             .collect();
         if questions.is_empty() {
             if mode == Mode::Ask {
-                notice(ui, theme::NOTICE, |ui| {
+                notice(ui, theme::notice(), |ui| {
                     ui.label(widgets::strong("Ask to connect is on"));
                     wrap(
                         ui,
@@ -452,8 +452,8 @@ impl App {
                             for answer in [Answer::Allow, Answer::Block, Answer::LocalOnly] {
                                 let text = RichText::new(answer.label());
                                 let text = match answer {
-                                    Answer::Allow => text.color(ALLOW),
-                                    Answer::Block => text.color(BLOCK),
+                                    Answer::Allow => text.color(allow()),
+                                    Answer::Block => text.color(block()),
                                     _ => text,
                                 };
                                 if ui.small_button(text).clicked() {
@@ -541,11 +541,11 @@ mod tests {
         };
         assert_eq!(
             publisher(Some(&signed)),
-            ("Signed by Acme".to_owned(), ALLOW)
+            ("Signed by Acme".to_owned(), allow())
         );
         assert_eq!(
             publisher(Some(&SignatureStatus::Unsigned)).1,
-            theme::WARNING
+            theme::warning()
         );
         let q = sample_question(100, 60);
         assert_eq!(q.left(130), 30);

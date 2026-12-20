@@ -13,7 +13,7 @@ use wiresight_core::{AddrScope, ProcessEntry, Protocol, Snapshot, Socket, Socket
 use crate::app::App;
 use crate::columns::{ConnCol, TableColumn};
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::history::ConnTab;
 use crate::views::processes::{RowAction, process_menu};
 use crate::views::remote::{self, Brief};
@@ -23,14 +23,14 @@ use crate::widgets;
 /// Who the other end of a socket is, in plain words.
 pub fn reach(socket: &Socket) -> (&'static str, Color32) {
     match socket.remote_scope() {
-        Some(AddrScope::Public) => ("Internet", theme::ACCENT),
-        Some(AddrScope::Local) => ("Local network", theme::DOWN),
-        Some(AddrScope::Loopback) => ("This PC", FAINT),
-        Some(AddrScope::Unspecified) => ("–", FAINT),
+        Some(AddrScope::Public) => ("Internet", theme::accent()),
+        Some(AddrScope::Local) => ("Local network", theme::incoming()),
+        Some(AddrScope::Loopback) => ("This PC", theme::faint()),
+        Some(AddrScope::Unspecified) => ("–", theme::faint()),
         None => match socket.local_scope() {
-            AddrScope::Loopback => ("This PC only", FAINT),
-            AddrScope::Unspecified => ("Any network", theme::WARNING),
-            AddrScope::Local | AddrScope::Public => ("One network", MUTED),
+            AddrScope::Loopback => ("This PC only", theme::faint()),
+            AddrScope::Unspecified => ("Any network", theme::warning()),
+            AddrScope::Local | AddrScope::Public => ("One network", theme::muted()),
         },
     }
 }
@@ -188,17 +188,19 @@ fn known_first(a: &str, b: &str) -> Ordering {
 
 fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
     let socket = row.socket;
-    let dash = || RichText::new("–").color(FAINT);
+    let dash = || RichText::new("–").color(theme::faint());
     let traffic = row.info.and_then(|i| i.traffic);
     match col {
         ConnCol::Program => RichText::new(row.name),
-        ConnCol::Pid => RichText::new(socket.pid.to_string()).color(MUTED),
+        ConnCol::Pid => RichText::new(socket.pid.to_string()).color(theme::muted()),
         ConnCol::Protocol => RichText::new(socket.protocol.label())
-            .color(MUTED)
+            .color(theme::muted())
             .size(12.0),
         ConnCol::State => RichText::new(socket.state_label()),
-        ConnCol::LocalAddress => RichText::new(local_text(socket)).monospace().color(MUTED),
-        ConnCol::LocalPort => RichText::new(socket.local.port().to_string()).color(MUTED),
+        ConnCol::LocalAddress => RichText::new(local_text(socket))
+            .monospace()
+            .color(theme::muted()),
+        ConnCol::LocalPort => RichText::new(socket.local.port().to_string()).color(theme::muted()),
         ConnCol::RemoteAddress => match socket.remote {
             Some(remote) => RichText::new(remote.ip().to_string()).monospace(),
             None => dash(),
@@ -216,19 +218,18 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
         ConnCol::Country if row.brief.country.is_empty() => dash(),
         ConnCol::Country => RichText::new(row.brief.country.as_str()),
         ConnCol::Place if row.brief.place.is_empty() => dash(),
-        ConnCol::Place => RichText::new(row.brief.place.as_str()).color(MUTED),
+        ConnCol::Place => RichText::new(row.brief.place.as_str()).color(theme::muted()),
         ConnCol::Org if row.brief.org.is_empty() => dash(),
         ConnCol::Org => RichText::new(row.brief.org.as_str()),
-        ConnCol::Asn => row
-            .brief
-            .asn
-            .map_or_else(dash, |n| RichText::new(format!("AS{n}")).color(MUTED)),
-        ConnCol::Down => traffic.map_or_else(dash, |t| {
-            widgets::rate_text(t.down_per_sec).color(theme::DOWN)
+        ConnCol::Asn => row.brief.asn.map_or_else(dash, |n| {
+            RichText::new(format!("AS{n}")).color(theme::muted())
         }),
-        ConnCol::Up => {
-            traffic.map_or_else(dash, |t| widgets::rate_text(t.up_per_sec).color(theme::UP))
-        }
+        ConnCol::Down => traffic.map_or_else(dash, |t| {
+            widgets::rate_text(t.down_per_sec).color(theme::incoming())
+        }),
+        ConnCol::Up => traffic.map_or_else(dash, |t| {
+            widgets::rate_text(t.up_per_sec).color(theme::outgoing())
+        }),
         ConnCol::TotalDown => traffic.map_or_else(dash, |t| widgets::bytes_text(t.total_down)),
         ConnCol::TotalUp => traffic.map_or_else(dash, |t| widgets::bytes_text(t.total_up)),
         ConnCol::Age => match row.info {
@@ -236,9 +237,9 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
                 let age = now.saturating_sub(info.first_seen);
                 let text = RichText::new(format::age(age));
                 if age < new_secs {
-                    text.color(theme::ACCENT)
+                    text.color(theme::accent())
                 } else {
-                    text.color(MUTED)
+                    text.color(theme::muted())
                 }
             }
             _ => dash(),
@@ -248,20 +249,20 @@ fn cell_text(row: &Row, col: ConnCol, now: u64, new_secs: u64) -> RichText {
             if text.is_empty() {
                 dash()
             } else {
-                RichText::new(text).color(MUTED)
+                RichText::new(text).color(theme::muted())
             }
         }
         ConnCol::Publisher => row.process.map_or_else(dash, |p| {
-            RichText::new(p.image.signature.short_label()).color(MUTED)
+            RichText::new(p.image.signature.short_label()).color(theme::muted())
         }),
         ConnCol::Path => row
             .process
             .and_then(|p| p.info.exe.as_ref())
             .map_or_else(dash, |exe| {
-                RichText::new(exe.display().to_string()).color(MUTED)
+                RichText::new(exe.display().to_string()).color(theme::muted())
             }),
         ConnCol::ThreatList if row.threat.is_empty() => dash(),
-        ConnCol::ThreatList => RichText::new(row.threat.as_str()).color(theme::ALERT),
+        ConnCol::ThreatList => RichText::new(row.threat.as_str()).color(theme::alert()),
     }
 }
 

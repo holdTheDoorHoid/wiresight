@@ -126,12 +126,14 @@ impl App {
             {
                 wrap(
                     ui,
-                    widgets::small(format!("Saved in {}.", dir.display())).color(FAINT),
+                    widgets::small(format!("Saved in {}.", dir.display())).color(theme::faint()),
                 );
             }
             if self.firewall_page.feeds.is_none() {
                 ui.add_space(4.0);
-                ui.label(widgets::small("The list service could not start.").color(theme::WARNING));
+                ui.label(
+                    widgets::small("The list service could not start.").color(theme::warning()),
+                );
             }
         });
         ui.add_space(8.0);
@@ -199,7 +201,7 @@ impl App {
                 ui.checkbox(&mut choice.on, widgets::strong(CUSTOM.name).size(15.0));
                 ui.label(widgets::muted("a file on this PC"));
                 if choice.on {
-                    widgets::badge(ui, "On", ALLOW);
+                    widgets::badge(ui, "On", allow());
                 }
             });
             wrap(
@@ -218,7 +220,7 @@ impl App {
                      (Settings › Address lookup). Host names are matched when Wiresight knows \
                      the name a connection used.",
                 )
-                .color(FAINT),
+                .color(theme::faint()),
             );
             ui.add_space(4.0);
             ui.horizontal(|ui| {
@@ -265,7 +267,7 @@ impl App {
                     )));
                 }
                 if let Some(e) = &state.error {
-                    wrap(ui, widgets::small(e.as_str()).color(theme::WARNING));
+                    wrap(ui, widgets::small(e.as_str()).color(theme::warning()));
                 }
             }
         });
@@ -359,7 +361,7 @@ impl App {
                                 "{} more ranges were over the limit and are not blocked.",
                                 b.dropped
                             ))
-                            .color(theme::WARNING),
+                            .color(theme::warning()),
                         );
                     }
                     if !self.snapshot.elevated {
@@ -367,7 +369,7 @@ impl App {
                             widgets::small(
                                 "Blocking takes effect once Wiresight runs as administrator.",
                             )
-                            .color(theme::WARNING),
+                            .color(theme::warning()),
                         );
                     }
                 }
@@ -419,7 +421,7 @@ impl App {
                     page.exception_text.clear();
                 }
                 if !text.is_empty() && !valid {
-                    ui.label(widgets::small("Not an address or network").color(theme::WARNING));
+                    ui.label(widgets::small("Not an address or network").color(theme::warning()));
                 }
             });
         });
@@ -441,12 +443,12 @@ fn feed_card(
         ui.checkbox(&mut choice.on, widgets::strong(feed.name).size(15.0));
         ui.label(widgets::muted(format!("by {}", feed.provider)));
         if choice.on {
-            widgets::badge(ui, "On", ALLOW);
+            widgets::badge(ui, "On", allow());
         }
     });
     wrap(ui, feed.contents);
     if !feed.caveat.is_empty() {
-        wrap(ui, widgets::small(feed.caveat).color(theme::WARNING));
+        wrap(ui, widgets::small(feed.caveat).color(theme::warning()));
     }
     ui.horizontal_wrapped(|ui| {
         ui.label(widgets::small(format!("Terms: {}.", feed.licence)));
@@ -465,7 +467,7 @@ fn feed_card(
             },
             feed.hosts().join(" and ")
         ))
-        .color(FAINT),
+        .color(theme::faint()),
     );
     ui.add_space(4.0);
     ui.add_enabled_ui(choice.on, |ui| {
@@ -534,7 +536,7 @@ fn feed_card(
 
 fn status_line(ui: &mut Ui, feed: &Feed, state: &FeedStatus, on: bool, now: u64) {
     if state.downloading {
-        ui.label(widgets::small("Downloading…").color(theme::ACCENT));
+        ui.label(widgets::small("Downloading…").color(theme::accent()));
         return;
     }
     let what = match feed.format {
@@ -551,11 +553,11 @@ fn status_line(ui: &mut Ui, feed: &Feed, state: &FeedStatus, on: bool, now: u64)
     };
     match (state.last_ok, &state.error) {
         (_, Some(e)) => {
-            ui.label(widgets::small(e.as_str()).color(theme::WARNING));
+            ui.label(widgets::small(e.as_str()).color(theme::warning()));
             if state.paused {
                 ui.label(
                     widgets::small("Updates are paused; use Update now to try again.")
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                 );
             }
         }
@@ -567,13 +569,18 @@ fn status_line(ui: &mut Ui, feed: &Feed, state: &FeedStatus, on: bool, now: u64)
             )));
         }
         (None, None) if on => {
-            ui.label(widgets::small("Not downloaded yet; it will be shortly.").color(MUTED));
+            ui.label(
+                widgets::small("Not downloaded yet; it will be shortly.").color(theme::muted()),
+            );
         }
         (None, None) => {
-            ui.label(widgets::small("Not downloaded.").color(FAINT));
+            ui.label(widgets::small("Not downloaded.").color(theme::faint()));
         }
     }
     if state.private > 0 {
-        ui.label(widgets::small(format!("{} private entries ignored", state.private)).color(FAINT));
+        ui.label(
+            widgets::small(format!("{} private entries ignored", state.private))
+                .color(theme::faint()),
+        );
     }
 }

@@ -362,11 +362,11 @@ impl App {
         let status = self.plan_status();
         let plan = self.prefs.data_plan.clone();
         let color = if status.fraction >= 1.0 {
-            theme::ALERT
+            theme::alert()
         } else if status.fraction >= 0.8 {
-            theme::WARNING
+            theme::warning()
         } else {
-            theme::OK
+            theme::ok()
         };
         widgets::card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());

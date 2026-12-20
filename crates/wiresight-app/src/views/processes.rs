@@ -15,17 +15,19 @@ use wiresight_core::{
 use crate::app::App;
 use crate::columns::{ProcCol, TableColumn};
 use crate::format;
-use crate::theme::{self, FAINT, MUTED, icon};
+use crate::theme::{self, icon};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets;
 
 fn publisher_text(signature: &SignatureStatus) -> RichText {
     let text = RichText::new(signature.short_label());
     match signature {
-        SignatureStatus::Signed { .. } => text.color(MUTED),
-        SignatureStatus::Unsigned => text.color(theme::WARNING),
-        SignatureStatus::Invalid { .. } => text.color(theme::ALERT),
-        SignatureStatus::Pending | SignatureStatus::Unavailable { .. } => text.color(FAINT),
+        SignatureStatus::Signed { .. } => text.color(theme::muted()),
+        SignatureStatus::Unsigned => text.color(theme::warning()),
+        SignatureStatus::Invalid { .. } => text.color(theme::alert()),
+        SignatureStatus::Pending | SignatureStatus::Unavailable { .. } => {
+            text.color(theme::faint())
+        }
     }
 }
 
@@ -114,17 +116,17 @@ fn vt_score(state: &VtState) -> i64 {
 
 fn vt_text(state: &VtState) -> RichText {
     match state {
-        VtState::NotChecked => RichText::new("–").color(FAINT),
-        VtState::Queued => RichText::new("Queued").color(FAINT),
-        VtState::Checking => RichText::new("Checking…").color(MUTED),
-        VtState::Failed(_) => RichText::new("Error").color(theme::WARNING),
-        VtState::Done(VtLookup::NotFound) => RichText::new("Unknown").color(MUTED),
+        VtState::NotChecked => RichText::new("–").color(theme::faint()),
+        VtState::Queued => RichText::new("Queued").color(theme::faint()),
+        VtState::Checking => RichText::new("Checking…").color(theme::muted()),
+        VtState::Failed(_) => RichText::new("Error").color(theme::warning()),
+        VtState::Done(VtLookup::NotFound) => RichText::new("Unknown").color(theme::muted()),
         VtState::Done(VtLookup::Found(v)) => {
             let flagged = v.malicious + v.suspicious;
             let color = match flagged {
-                0 => theme::OK,
-                1 | 2 => theme::WARNING,
-                _ => theme::ALERT,
+                0 => theme::ok(),
+                1 | 2 => theme::warning(),
+                _ => theme::alert(),
             };
             RichText::new(format!("{flagged} / {}", v.engines())).color(color)
         }
@@ -210,9 +212,9 @@ fn gpu_line(snapshot: &Snapshot, pid: u32) -> (RichText, Option<String>) {
             }
             None => (RichText::new("Not used"), None),
         },
-        Reading::Waiting => (RichText::new("Measuring…").color(FAINT), None),
+        Reading::Waiting => (RichText::new("Measuring…").color(theme::faint()), None),
         Reading::Unavailable(why) => (
-            RichText::new("Not available").color(FAINT),
+            RichText::new("Not available").color(theme::faint()),
             Some(why.clone()),
         ),
     }
@@ -220,7 +222,7 @@ fn gpu_line(snapshot: &Snapshot, pid: u32) -> (RichText, Option<String>) {
 
 fn count_text(n: usize) -> RichText {
     if n == 0 {
-        RichText::new("–").color(FAINT)
+        RichText::new("–").color(theme::faint())
     } else {
         RichText::new(n.to_string())
     }
@@ -232,28 +234,28 @@ fn cell_text(row: &Row, col: ProcCol, now: u64, measuring: bool) -> RichText {
     let process = row.process;
     let info = &process.info;
     let traffic = row.traffic();
-    let unmeasured = || RichText::new("–").color(FAINT);
+    let unmeasured = || RichText::new("–").color(theme::faint());
     match col {
         ProcCol::Status => RichText::new(""),
         ProcCol::Name => RichText::new(info.name.as_str()),
-        ProcCol::Pid => RichText::new(info.pid.to_string()).color(MUTED),
+        ProcCol::Pid => RichText::new(info.pid.to_string()).color(theme::muted()),
         ProcCol::ParentPid => match info.parent_pid {
-            Some(ppid) => RichText::new(ppid.to_string()).color(MUTED),
+            Some(ppid) => RichText::new(ppid.to_string()).color(theme::muted()),
             None => unmeasured(),
         },
         ProcCol::Publisher => publisher_text(&process.image.signature),
         ProcCol::Cpu => {
             let cpu = info.cpu_percent;
             if cpu < 0.05 {
-                RichText::new("–").color(FAINT)
+                RichText::new("–").color(theme::faint())
             } else if info.pid == 0 {
                 // Idle time, not load.
-                RichText::new(format!("{cpu:.1}")).color(FAINT)
+                RichText::new(format!("{cpu:.1}")).color(theme::faint())
             } else {
                 RichText::new(format!("{cpu:.1}")).color(if cpu >= 25.0 {
-                    theme::WARNING
+                    theme::warning()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 })
             }
         }
@@ -269,17 +271,19 @@ fn cell_text(row: &Row, col: ProcCol, now: u64, measuring: bool) -> RichText {
                 unmeasured()
             } else {
                 RichText::new(format!("{gpu:.1}")).color(if gpu >= 25.0 {
-                    theme::WARNING
+                    theme::warning()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 })
             }
         }
         ProcCol::GpuMemory => widgets::bytes_text(row.gpu_memory()),
         ProcCol::NetDown if measuring => {
-            widgets::rate_text(traffic.down_per_sec).color(theme::DOWN)
+            widgets::rate_text(traffic.down_per_sec).color(theme::incoming())
         }
-        ProcCol::NetUp if measuring => widgets::rate_text(traffic.up_per_sec).color(theme::UP),
+        ProcCol::NetUp if measuring => {
+            widgets::rate_text(traffic.up_per_sec).color(theme::outgoing())
+        }
         ProcCol::NetRate if measuring => widgets::rate_text(traffic.rate()),
         ProcCol::TotalDown if measuring => widgets::bytes_text(traffic.total_down),
         ProcCol::TotalUp if measuring => widgets::bytes_text(traffic.total_up),
@@ -294,22 +298,22 @@ fn cell_text(row: &Row, col: ProcCol, now: u64, measuring: bool) -> RichText {
         ProcCol::Listening => {
             let text = count_text(row.listening);
             if row.listening > 0 {
-                text.color(theme::WARNING)
+                text.color(theme::warning())
             } else {
                 text
             }
         }
         ProcCol::Sockets => count_text(process.sockets.len()),
-        ProcCol::User => RichText::new(info.user.as_deref().unwrap_or("–")).color(MUTED),
-        ProcCol::Session => RichText::new(info.session_id.to_string()).color(MUTED),
+        ProcCol::User => RichText::new(info.user.as_deref().unwrap_or("–")).color(theme::muted()),
+        ProcCol::Session => RichText::new(info.session_id.to_string()).color(theme::muted()),
         ProcCol::Running if info.start_time > 0 => {
-            RichText::new(format::age(now.saturating_sub(info.start_time))).color(MUTED)
+            RichText::new(format::age(now.saturating_sub(info.start_time))).color(theme::muted())
         }
         ProcCol::Running => unmeasured(),
         ProcCol::Services if info.services.is_empty() => unmeasured(),
-        ProcCol::Services => RichText::new(services_text(process)).color(MUTED),
+        ProcCol::Services => RichText::new(services_text(process)).color(theme::muted()),
         ProcCol::Path => match &info.exe {
-            Some(exe) => RichText::new(exe.display().to_string()).color(MUTED),
+            Some(exe) => RichText::new(exe.display().to_string()).color(theme::muted()),
             None => unmeasured(),
         },
         ProcCol::VirusTotal => vt_text(&process.virustotal),
@@ -459,7 +463,7 @@ impl App {
                 ui.add_space(10.0);
                 ui.label(
                     widgets::small("Network columns need administrator rights.")
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                 );
                 if ui.link("Restart as administrator").clicked() {
                     restart = true;
@@ -650,7 +654,7 @@ impl App {
                         via_catalog,
                     } => {
                         ui.horizontal(|ui| {
-                            widgets::dot(ui, theme::OK);
+                            widgets::dot(ui, theme::ok());
                             ui.label(subject.as_str());
                         });
                         ui.label(widgets::small(if *via_catalog {
@@ -661,7 +665,7 @@ impl App {
                     }
                     SignatureStatus::Unsigned => {
                         ui.horizontal(|ui| {
-                            widgets::dot(ui, theme::WARNING);
+                            widgets::dot(ui, theme::warning());
                             ui.label("Not signed");
                         });
                         ui.label(widgets::small(
@@ -671,7 +675,7 @@ impl App {
                     }
                     SignatureStatus::Invalid { reason } => {
                         ui.horizontal(|ui| {
-                            widgets::dot(ui, theme::ALERT);
+                            widgets::dot(ui, theme::alert());
                             ui.label("Signature does not verify");
                         });
                         ui.add(egui::Label::new(widgets::small(reason.as_str())).wrap());
@@ -787,7 +791,7 @@ impl App {
                         ui.spacing_mut().item_spacing.x = 6.0;
                         ui.label(
                             RichText::new(socket.protocol.label())
-                                .color(FAINT)
+                                .color(theme::faint())
                                 .size(11.5),
                         );
                         let host = extra.and_then(|e| e.host.as_deref());
@@ -817,7 +821,7 @@ impl App {
                             {
                                 ui.label(
                                     RichText::new(format::rate(t.rate()))
-                                        .color(MUTED)
+                                        .color(theme::muted())
                                         .size(11.5),
                                 );
                             }
@@ -865,11 +869,11 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!("↓ {}", format::rate(traffic.down_per_sec)))
-                            .color(theme::DOWN),
+                            .color(theme::incoming()),
                     );
                     ui.label(
                         RichText::new(format!("↑ {}", format::rate(traffic.up_per_sec)))
-                            .color(theme::UP),
+                            .color(theme::outgoing()),
                     );
                 });
                 ui.end_row();
@@ -993,9 +997,9 @@ impl App {
             VtState::Done(VtLookup::Found(verdict)) => {
                 let flagged = verdict.malicious + verdict.suspicious;
                 let color: Color32 = match flagged {
-                    0 => theme::OK,
-                    1 | 2 => theme::WARNING,
-                    _ => theme::ALERT,
+                    0 => theme::ok(),
+                    1 | 2 => theme::warning(),
+                    _ => theme::alert(),
                 };
                 ui.horizontal(|ui| {
                     ui.label(
@@ -1031,7 +1035,9 @@ impl App {
                 ));
             }
             VtState::Failed(why) => {
-                ui.add(egui::Label::new(RichText::new(why.as_str()).color(theme::WARNING)).wrap());
+                ui.add(
+                    egui::Label::new(RichText::new(why.as_str()).color(theme::warning())).wrap(),
+                );
                 ask(ui, self, "Try again");
             }
         }

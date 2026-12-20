@@ -66,10 +66,13 @@ impl App {
                                     "{} ago",
                                     format::age(now.saturating_sub(r.at))
                                 ))
-                                .color(FAINT),
+                                .color(theme::faint()),
                             );
                             ui.label(widgets::small(r.rule.summary()));
-                            ui.label(widgets::small(format!("({})", r.reason.text())).color(MUTED));
+                            ui.label(
+                                widgets::small(format!("({})", r.reason.text()))
+                                    .color(theme::muted()),
+                            );
                         });
                     }
                 });

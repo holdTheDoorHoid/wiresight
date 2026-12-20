@@ -89,9 +89,19 @@ pub(crate) fn mark_pixels(size: u32) -> Vec<u8> {
             } else if near_line(fx, fy) {
                 [255, 255, 255, 255]
             } else if fy < s / 2.0 {
-                [theme::DOWN.r(), theme::DOWN.g(), theme::DOWN.b(), 255]
+                [
+                    theme::incoming().r(),
+                    theme::incoming().g(),
+                    theme::incoming().b(),
+                    255,
+                ]
             } else {
-                [theme::UP.r(), theme::UP.g(), theme::UP.b(), 255]
+                [
+                    theme::outgoing().r(),
+                    theme::outgoing().g(),
+                    theme::outgoing().b(),
+                    255,
+                ]
             };
             out.extend_from_slice(&px);
         }
@@ -239,6 +249,10 @@ impl App {
     /// Once per frame, before the views: tray, hiding, the mini viewer.
     pub(crate) fn shell_tick(&mut self, ctx: &egui::Context) {
         let appearance = &self.prefs.appearance;
+        // A theme picked in Settings applies at once.
+        if theme::current() != appearance.theme {
+            theme::apply(ctx, appearance.theme);
+        }
         let (down, up) = appearance
             .graph
             .colors((appearance.custom_down, appearance.custom_up));
@@ -457,13 +471,13 @@ impl App {
                 .with_resizable(true)
                 .with_min_inner_size([160.0, 70.0]),
             |ui, _class| {
-                let fill = theme::BG.gamma_multiply(mini.opacity);
+                let fill = theme::bg().gamma_multiply(mini.opacity);
                 egui::CentralPanel::default()
                     .frame(
                         egui::Frame::new()
                             .fill(fill)
                             .corner_radius(CornerRadius::same(12))
-                            .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                            .stroke(egui::Stroke::new(1.0, theme::border()))
                             .inner_margin(egui::Margin::symmetric(10, 6)),
                     )
                     .show(ui, |ui| {
@@ -697,7 +711,7 @@ impl App {
         if let Err(e) = &state.task {
             ui.label(
                 widgets::small(format!("Could not read the scheduled task: {e}"))
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
             );
         }
         if state.starts() && admin {
@@ -713,7 +727,7 @@ impl App {
                          as administrator once and it will set up a scheduled task, so it \
                          starts without asking.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
                 );
                 restart = !elevated;
             }
@@ -723,7 +737,7 @@ impl App {
                     "The scheduled task that starts Wiresight with administrator rights is \
                      still there. Run Wiresight as administrator once to remove it.",
                 )
-                .color(theme::WARNING),
+                .color(theme::warning()),
             );
             restart = !elevated;
         } else if admin && !elevated {
@@ -745,7 +759,7 @@ impl App {
                         .map(|p| p.display().to_string())
                         .unwrap_or_default()
                 ))
-                .color(theme::WARNING),
+                .color(theme::warning()),
             );
         }
         if restart
@@ -759,7 +773,7 @@ impl App {
             self.restart_as_admin(&ctx);
         }
         if let Some(error) = &self.restart_error {
-            ui.label(widgets::small(error.clone()).color(theme::WARNING));
+            ui.label(widgets::small(error.clone()).color(theme::warning()));
         }
     }
 
@@ -800,7 +814,9 @@ impl App {
         }
         self.start_up_status(ui);
         if let Some(error) = &self.shell.startup_error {
-            ui.label(widgets::small(format!("Could not change it: {error}")).color(theme::WARNING));
+            ui.label(
+                widgets::small(format!("Could not change it: {error}")).color(theme::warning()),
+            );
         }
         let background = &mut self.prefs.background;
         ui.checkbox(
@@ -930,9 +946,9 @@ impl App {
         });
         if let Some((ok, text)) = &import.message {
             ui.label(widgets::small(text.clone()).color(if *ok {
-                theme::MUTED
+                theme::muted()
             } else {
-                theme::WARNING
+                theme::warning()
             }));
         }
         let mut apply = false;

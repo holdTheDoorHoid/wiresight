@@ -54,7 +54,7 @@ impl App {
             return;
         }
         let mut asked = None;
-        notice(ui, theme::ACCENT, |ui| {
+        notice(ui, theme::accent(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(widgets::strong(format!(
                     "{count} rule{} selected",
@@ -62,13 +62,13 @@ impl App {
                 )));
                 ui.add_space(8.0);
                 if ui
-                    .button(RichText::new("Make Allow").color(ALLOW))
+                    .button(RichText::new("Make Allow").color(allow()))
                     .clicked()
                 {
                     asked = Some(Bulk::Action(Action::Allow));
                 }
                 if ui
-                    .button(RichText::new("Make Block").color(BLOCK))
+                    .button(RichText::new("Make Block").color(block()))
                     .clicked()
                 {
                     asked = Some(Bulk::Action(Action::Block));
@@ -83,7 +83,7 @@ impl App {
                     asked = Some(Bulk::Length);
                 }
                 ui.add_space(8.0);
-                if ui.button(RichText::new("Delete").color(BLOCK)).clicked() {
+                if ui.button(RichText::new("Delete").color(block())).clicked() {
                     asked = Some(Bulk::Delete);
                 }
                 if ui.button("Clear selection").clicked() {
@@ -143,7 +143,7 @@ impl App {
             return;
         }
         let mut asked = None;
-        notice(ui, theme::ACCENT, |ui| {
+        notice(ui, theme::accent(), |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label(widgets::strong(format!(
                     "{count} line{} selected",
@@ -152,7 +152,7 @@ impl App {
                 ui.add_space(8.0);
                 length_combo(ui, "fw-bulk-blocked-length", &mut page.bulk_length);
                 if ui
-                    .button(RichText::new("Allow").color(ALLOW))
+                    .button(RichText::new("Allow").color(allow()))
                     .on_hover_text(
                         "Add a rule that lets each of these through, where an exception can win \
                          over what blocked it.",
@@ -162,7 +162,7 @@ impl App {
                     asked = Some(Bulk::Action(Action::Allow));
                 }
                 if ui
-                    .button(RichText::new("Block the programs").color(BLOCK))
+                    .button(RichText::new("Block the programs").color(block()))
                     .on_hover_text("Add a rule blocking each program, in and out.")
                     .clicked()
                 {

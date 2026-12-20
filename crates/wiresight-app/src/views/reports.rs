@@ -15,7 +15,7 @@ use wiresight_collect::reports::{self, Extras, Period, PeriodKind, Report};
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, BORDER, FAINT, MUTED};
+use crate::theme;
 use crate::views::remote;
 use crate::widgets::{self, card};
 
@@ -174,7 +174,7 @@ impl App {
             let mut open = None;
             ui.horizontal(|ui| match saved {
                 Ok(path) => {
-                    widgets::dot(ui, theme::OK);
+                    widgets::dot(ui, theme::ok());
                     ui.label(widgets::small(format!("Saved to {}", path.display())));
                     if ui.small_button("Open folder").clicked() {
                         open = Some(path.clone());
@@ -183,7 +183,7 @@ impl App {
                 Err(e) => {
                     ui.label(
                         RichText::new(format!("Could not save the report: {e}"))
-                            .color(theme::WARNING)
+                            .color(theme::warning())
                             .size(12.0),
                     );
                 }
@@ -225,14 +225,14 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
             "Downloaded",
             &format::bytes(report.total_down),
             &phrase,
-            theme::DOWN,
+            theme::incoming(),
         );
         widgets::stat(
             &mut columns[1],
             "Uploaded",
             &format::bytes(report.total_up),
             &phrase,
-            theme::UP,
+            theme::outgoing(),
         );
         widgets::stat(
             &mut columns[2],
@@ -243,9 +243,9 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
                 None => "none".to_owned(),
             },
             if report.alert_total > 0 {
-                theme::WARNING
+                theme::warning()
             } else {
-                theme::TEXT
+                theme::text()
             },
         );
         widgets::stat(
@@ -261,7 +261,7 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
                     "s"
                 }
             ),
-            theme::TEXT,
+            theme::text(),
         );
     });
     ui.add_space(8.0);
@@ -299,7 +299,7 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format::bytes(p.down + p.up))
-                                .color(MUTED)
+                                .color(theme::muted())
                                 .size(12.5),
                         );
                     });
@@ -379,7 +379,7 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
                 ui.horizontal(|ui| {
                     ui.label(reports::date_time(o.start));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(lasted).color(theme::WARNING).size(12.5));
+                        ui.label(RichText::new(lasted).color(theme::warning()).size(12.5));
                     });
                 });
             }
@@ -444,7 +444,7 @@ fn line(ui: &mut Ui, name: &str, value: &str) {
     ui.horizontal(|ui| {
         ui.add(egui::Label::new(name).truncate());
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.label(RichText::new(value).color(MUTED).size(12.5));
+            ui.label(RichText::new(value).color(theme::muted()).size(12.5));
         });
     });
 }
@@ -470,7 +470,7 @@ fn totals_list(ui: &mut Ui, rows: &[BreakdownRow], empty: &str) {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(
                     RichText::new(format::bytes(r.total()))
-                        .color(MUTED)
+                        .color(theme::muted())
                         .size(12.5),
                 );
             });
@@ -502,7 +502,7 @@ fn day_chart(ui: &mut Ui, report: &Report) {
             Align2::CENTER_CENTER,
             "No data recorded in this period",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
         return;
     }
@@ -513,14 +513,14 @@ fn day_chart(ui: &mut Ui, report: &Report) {
         painter.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, BORDER.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.7)),
         );
         painter.text(
             Pos2::new(plot.left() - 10.0, y),
             Align2::RIGHT_CENTER,
             format::bytes(value as u64),
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
     let n = report.days.len().max(1);
@@ -544,15 +544,15 @@ fn day_chart(ui: &mut Ui, report: &Report) {
             Pos2::new(bar.left(), plot.bottom() - down_h - up_h),
             Pos2::new(bar.right(), plot.bottom() - down_h),
         );
-        painter.rect_filled(down, CornerRadius::same(2), theme::DOWN);
-        painter.rect_filled(up, CornerRadius::same(2), theme::UP);
+        painter.rect_filled(down, CornerRadius::same(2), theme::incoming());
+        painter.rect_filled(up, CornerRadius::same(2), theme::outgoing());
         if i % label_every == 0 {
             painter.text(
                 Pos2::new(bar.center().x, plot.bottom() + 10.0),
                 Align2::CENTER_CENTER,
                 &d.label,
                 FontId::proportional(11.0),
-                FAINT,
+                theme::faint(),
             );
         }
         if response

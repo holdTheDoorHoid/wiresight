@@ -20,7 +20,7 @@ use wiresight_core::AddrScope;
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, ACCENT, ACCENT_LIGHT, BORDER, DEEP, FAINT, MUTED, TEXT};
+use crate::theme;
 use crate::views::firewall::Request;
 use crate::views::remote;
 use crate::widgets::{self, card};
@@ -32,7 +32,9 @@ const LAT_TOP: f32 = 84.0;
 const LAT_BOTTOM: f32 = -58.0;
 /// How often data over a period is read again.
 const PERIOD_EVERY: Duration = Duration::from_secs(30);
-const LAND: Color32 = Color32::from_rgb(92, 82, 166);
+fn land() -> Color32 {
+    theme::border()
+}
 
 /// One country's outline.
 struct Country {
@@ -289,10 +291,10 @@ impl View {
 
 fn heat(weight: f64, max: f64) -> Color32 {
     if weight <= 0.0 || max <= 0.0 {
-        return LAND;
+        return land();
     }
     let t = ((weight.ln_1p() / max.ln_1p()) as f32).clamp(0.15, 1.0);
-    lerp(LAND, ACCENT, t)
+    lerp(land(), theme::accent(), t)
 }
 
 fn lerp(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -546,7 +548,7 @@ impl App {
         let selected = page.selected.clone();
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 6.0, DEEP);
+        painter.rect_filled(rect, 6.0, theme::deep());
 
         let hover = response.hover_pos().map(|p| view.to_lon_lat(p));
         let hovered = hover.and_then(country_at);
@@ -558,7 +560,7 @@ impl App {
             let weight = stats.get(&c.code).map_or(0.0, Stat::weight);
             let mut fill = heat(weight, max);
             if hovered.is_some_and(|h| std::ptr::eq(h, c)) {
-                fill = lerp(fill, TEXT, 0.18);
+                fill = lerp(fill, theme::text(), 0.18);
             }
             let is_selected = selected.as_deref() == Some(c.code.as_str());
             for (ring, tris) in c.rings.iter().zip(&c.triangles) {
@@ -571,9 +573,9 @@ impl App {
                     mesh.add_triangle(base + t[0], base + t[1], base + t[2]);
                 }
                 let stroke = if is_selected {
-                    Stroke::new(2.0, ACCENT_LIGHT)
+                    Stroke::new(2.0, theme::accent_light())
                 } else {
-                    Stroke::new(0.6, BORDER)
+                    Stroke::new(0.6, theme::border())
                 };
                 lines.push(Shape::closed_line(points, stroke));
             }
@@ -589,7 +591,7 @@ impl App {
             let r = (2.5 + (d.connections as f32).sqrt() * 1.6).min(14.0);
             painter.circle_filled(p, r + 3.0, up.gamma_multiply(0.25));
             painter.circle_filled(p, r, up.gamma_multiply(0.9));
-            painter.circle_stroke(p, r, Stroke::new(1.0, TEXT.gamma_multiply(0.7)));
+            painter.circle_stroke(p, r, Stroke::new(1.0, theme::text().gamma_multiply(0.7)));
             if response
                 .hover_pos()
                 .is_some_and(|h| h.distance(p) <= r + 2.0)
@@ -685,7 +687,7 @@ impl App {
                             ),
                         };
                         ui.label(widgets::small(first));
-                        ui.label(RichText::new(second).color(MUTED).size(12.0));
+                        ui.label(RichText::new(second).color(theme::muted()).size(12.0));
                         ui.end_row();
                     }
                 });
@@ -744,7 +746,7 @@ impl App {
             for h in stat.hosts.iter().take(12) {
                 ui.add_space(2.0);
                 let title = h.name.clone().unwrap_or_else(|| h.ip.to_string());
-                ui.label(RichText::new(title).color(TEXT));
+                ui.label(RichText::new(title).color(theme::text()));
                 let mut facts = Vec::new();
                 if h.name.is_some() {
                     facts.push(h.ip.to_string());
@@ -755,13 +757,21 @@ impl App {
                 if !h.org.is_empty() {
                     facts.push(h.org.clone());
                 }
-                ui.label(RichText::new(facts.join(" · ")).color(FAINT).size(12.0));
+                ui.label(
+                    RichText::new(facts.join(" · "))
+                        .color(theme::faint())
+                        .size(12.0),
+                );
                 if !h.programs.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         for name in &h.programs {
                             widgets::program_icon_sized(ui, name.as_str(), 14.0);
-                            ui.label(RichText::new(name.as_str()).color(FAINT).size(12.0));
+                            ui.label(
+                                RichText::new(name.as_str())
+                                    .color(theme::faint())
+                                    .size(12.0),
+                            );
                             ui.add_space(4.0);
                         }
                     });

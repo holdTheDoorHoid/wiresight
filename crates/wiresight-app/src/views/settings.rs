@@ -40,6 +40,68 @@ pub(crate) fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
     });
 }
 
+/// A small preview of a theme in its own colours, with its name below.
+fn theme_button(ui: &mut Ui, choice: theme::Theme, selected: bool) -> egui::Response {
+    use egui::{Align2, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2};
+    let p = choice.palette();
+    let size = Vec2::new(116.0, 92.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let painter = ui.painter();
+    let preview = Rect::from_min_size(rect.min, Vec2::new(size.x, 66.0));
+    painter.rect_filled(preview, CornerRadius::same(8), p.bg);
+    let card = Rect::from_min_max(
+        preview.min + Vec2::new(10.0, 10.0),
+        preview.max - Vec2::new(10.0, 10.0),
+    );
+    painter.rect(
+        card,
+        CornerRadius::same(5),
+        p.card,
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    let line = |y: f32, w: f32, color| {
+        painter.rect_filled(
+            Rect::from_min_size(pos2(card.min.x + 8.0, card.min.y + y), Vec2::new(w, 4.0)),
+            CornerRadius::same(2),
+            color,
+        );
+    };
+    line(8.0, 54.0, p.text);
+    line(18.0, 38.0, p.muted);
+    line(28.0, 22.0, p.ok);
+    painter.rect_filled(
+        Rect::from_min_size(
+            pos2(card.max.x - 30.0, card.min.y + 24.0),
+            Vec2::new(22.0, 12.0),
+        ),
+        CornerRadius::same(4),
+        p.accent,
+    );
+    let outline = if selected {
+        Stroke::new(2.0, theme::accent())
+    } else if response.hovered() {
+        Stroke::new(1.0, theme::faint())
+    } else {
+        Stroke::new(1.0, theme::border())
+    };
+    painter.rect_stroke(preview, CornerRadius::same(8), outline, StrokeKind::Outside);
+    painter.text(
+        pos2(rect.center().x, preview.max.y + 13.0),
+        Align2::CENTER_CENTER,
+        choice.label(),
+        FontId::proportional(13.0),
+        if selected {
+            theme::text()
+        } else {
+            theme::muted()
+        },
+    );
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("Use the {} theme", choice.label()))
+}
+
 /// A part of Settings, picked from the bar at the top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Section {
@@ -105,7 +167,7 @@ impl App {
         ui.add_space(10.0);
         if let Some(e) = &self.prefs_error {
             ui.label(
-                RichText::new(format!("Settings could not be saved: {e}")).color(theme::WARNING),
+                RichText::new(format!("Settings could not be saved: {e}")).color(theme::warning()),
             );
         }
 
@@ -149,7 +211,7 @@ impl App {
         );
         if self.key_form.stored {
             ui.horizontal(|ui| {
-                widgets::dot(ui, theme::OK);
+                widgets::dot(ui, theme::ok());
                 ui.label("An API key is saved in the Windows Credential Manager.");
             });
             ui.horizontal(|ui| {
@@ -179,7 +241,7 @@ impl App {
                 ui.hyperlink_to(
                     RichText::new("virustotal.com")
                         .size(12.0)
-                        .color(theme::ACCENT),
+                        .color(theme::accent()),
                     "https://www.virustotal.com/gui/my-apikey",
                 );
                 ui.label(widgets::small(
@@ -189,9 +251,9 @@ impl App {
         }
         if let Some((ok, text)) = &self.key_form.message {
             ui.label(RichText::new(text.as_str()).color(if *ok {
-                theme::OK
+                theme::ok()
             } else {
-                theme::WARNING
+                theme::warning()
             }));
         }
     }
@@ -310,7 +372,7 @@ impl App {
         if status.daily_cap_reached {
             ui.label(
                 RichText::new("Today's automatic limit is used up; checks resume tomorrow.")
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
             );
         }
         if status.key_refused {
@@ -318,14 +380,14 @@ impl App {
                 RichText::new(
                     "VirusTotal refused the key. Automatic checks are stopped until it is replaced.",
                 )
-                .color(theme::ALERT),
+                .color(theme::alert()),
             );
         }
         if let Some(e) = &status.last_error {
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("Last problem: {e}"))
-                        .color(theme::WARNING)
+                        .color(theme::warning())
                         .size(12.5),
                 )
                 .wrap(),
@@ -352,7 +414,7 @@ impl App {
         );
         if self.snapshot.traffic_source.is_measuring() {
             ui.horizontal(|ui| {
-                widgets::dot(ui, theme::OK);
+                widgets::dot(ui, theme::ok());
                 ui.label("Measuring traffic per program and per connection.");
             });
         } else {
@@ -361,14 +423,14 @@ impl App {
                 wiresight_core::TrafficSource::Measuring => String::new(),
             };
             ui.horizontal(|ui| {
-                widgets::dot(ui, theme::WARNING);
+                widgets::dot(ui, theme::warning());
                 ui.label(reason);
             });
             if ui.button("Restart as administrator").clicked() {
                 self.restart_as_admin(&ui.ctx().clone());
             }
             if let Some(e) = &self.restart_error {
-                ui.label(RichText::new(format!("Could not restart: {e}")).color(theme::WARNING));
+                ui.label(RichText::new(format!("Could not restart: {e}")).color(theme::warning()));
             }
         }
         let config = &mut self.prefs.collector;
@@ -418,15 +480,24 @@ impl App {
                     "Reverse lookups tell your DNS server (often your internet provider) which \
                      addresses this PC talks to.",
                 )
-                .color(theme::WARNING),
+                .color(theme::warning()),
             );
         }
     }
 
     fn display_settings(&mut self, ui: &mut Ui) {
         section(ui, "Display", "");
-        sub(ui, "Graph colours and units");
+        sub(ui, "Theme");
         let appearance = &mut self.prefs.appearance;
+        ui.horizontal_wrapped(|ui| {
+            for choice in crate::theme::Theme::ALL {
+                if theme_button(ui, choice, appearance.theme == choice).clicked() {
+                    appearance.theme = choice;
+                }
+            }
+        });
+
+        sub(ui, "Graph colours and units");
         field(ui, "Incoming and outgoing", |ui| {
             egui::ComboBox::from_id_salt("graph-colours")
                 .selected_text(appearance.graph.label())
@@ -650,13 +721,13 @@ impl App {
         if len > 0 {
             let valid = len == 64 && form.input.chars().all(|c| c.is_ascii_hexdigit());
             let (text, color) = if valid {
-                ("64 of 64 characters - looks right".to_owned(), theme::OK)
+                ("64 of 64 characters - looks right".to_owned(), theme::ok())
             } else if form.input.chars().all(|c| c.is_ascii_hexdigit()) {
-                (format!("{len} of 64 characters"), theme::WARNING)
+                (format!("{len} of 64 characters"), theme::warning())
             } else {
                 (
                     "Only digits 0-9 and letters a-f belong in a key".to_owned(),
-                    theme::WARNING,
+                    theme::warning(),
                 )
             };
             ui.label(RichText::new(text).size(12.0).color(color));

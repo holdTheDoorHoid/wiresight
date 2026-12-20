@@ -17,7 +17,7 @@ use crate::views::firewall::access::Access;
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::history::ConnTab;
 use crate::views::remote;
 use crate::views::traffic::UsageTab;
@@ -332,7 +332,7 @@ pub(crate) fn program_list(
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(6),
-                theme::CARD_HOVER.gamma_multiply(if is_open { 0.5 } else { 0.8 }),
+                theme::card_hover().gamma_multiply(if is_open { 0.5 } else { 0.8 }),
             );
         }
         let (name_rect, rects) = layout(rect, cols);
@@ -353,7 +353,7 @@ pub(crate) fn program_list(
         };
         ui.painter().add(egui::Shape::convex_polygon(
             points,
-            MUTED,
+            theme::muted(),
             egui::Stroke::NONE,
         ));
         put(ui, name_rect, false, |ui| {
@@ -435,12 +435,12 @@ fn column_cell(
             } else {
                 ui.label(
                     RichText::new(format!("↑ {}", format::rate(row.up_now)))
-                        .color(theme::UP)
+                        .color(theme::outgoing())
                         .size(12.0),
                 );
                 ui.label(
                     RichText::new(format!("↓ {}", format::rate(row.down_now)))
-                        .color(theme::DOWN)
+                        .color(theme::incoming())
                         .size(12.0),
                 );
             }
@@ -448,9 +448,9 @@ fn column_cell(
         ProgramCol::Down | ProgramCol::Up | ProgramCol::Total => match row.usage {
             Some(u) => {
                 let (bytes, color) = match col {
-                    ProgramCol::Down => (u.total_down, theme::DOWN),
-                    ProgramCol::Up => (u.total_up, theme::UP),
-                    _ => (u.total(), theme::TEXT),
+                    ProgramCol::Down => (u.total_down, theme::incoming()),
+                    ProgramCol::Up => (u.total_up, theme::outgoing()),
+                    _ => (u.total(), theme::text()),
                 };
                 ui.label(widgets::bytes_text(bytes).color(color));
             }
@@ -467,11 +467,11 @@ fn column_cell(
                 row.inbound.to_string()
             };
             let color = if row.inbound > 0 {
-                theme::WARNING
+                theme::warning()
             } else if row.open_ports > 0 {
-                MUTED
+                theme::muted()
             } else {
-                FAINT
+                theme::faint()
             };
             ui.label(RichText::new(text).color(color))
                 .on_hover_text(format!(
@@ -486,7 +486,7 @@ fn column_cell(
 
 fn count_text(n: usize) -> RichText {
     if n == 0 {
-        RichText::new("0").color(FAINT)
+        RichText::new("0").color(theme::faint())
     } else {
         RichText::new(n.to_string())
     }
@@ -505,9 +505,9 @@ fn access_cell(ui: &mut Ui, row: &ProgramRow, access: &AccessMap) -> Option<List
         return None;
     };
     let color = match state.label() {
-        "Allowed" => theme::OK,
-        "Blocked" => theme::ALERT,
-        _ => theme::WARNING,
+        "Allowed" => theme::ok(),
+        "Blocked" => theme::alert(),
+        _ => theme::warning(),
     };
     let mut action = None;
     let button = egui::Button::new(RichText::new(state.label()).color(color).size(12.5))
@@ -574,9 +574,9 @@ fn mini_candles(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) {
         let high = g.iter().copied().fold(0.0_f32, f32::max);
         let x = rect.left() + slot * (i as f32 + 0.5);
         let color = if last >= first {
-            theme::DOWN
+            theme::incoming()
         } else {
-            theme::UP
+            theme::outgoing()
         };
         painter.line_segment(
             [egui::pos2(x, y(high)), egui::pos2(x, y(low))],
@@ -619,7 +619,7 @@ fn layout(row: egui::Rect, cols: &[ProgramCol]) -> (egui::Rect, Vec<egui::Rect>)
 }
 
 fn heading(ui: &mut Ui, text: &str, tip: &str) {
-    ui.label(widgets::small(text).color(MUTED))
+    ui.label(widgets::small(text).color(theme::muted()))
         .on_hover_text(tip);
 }
 
@@ -647,7 +647,7 @@ fn opened(
 ) -> Option<ListAction> {
     let mut action = None;
     egui::Frame::new()
-        .fill(theme::CARD_HOVER.gamma_multiply(0.5))
+        .fill(theme::card_hover().gamma_multiply(0.5))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin {
             left: 34,
@@ -707,7 +707,7 @@ fn opened(
                 .striped(false)
                 .show(ui, |ui| {
                     for text in ["Talks to", "Where", "Network", "Port", "State", "Right now"] {
-                        ui.label(widgets::small(text).color(MUTED));
+                        ui.label(widgets::small(text).color(theme::muted()));
                     }
                     ui.end_row();
                     let mut sockets: Vec<usize> = row.sockets.clone();
@@ -772,21 +772,21 @@ fn connection_row(
             }
             let brief = remote::brief(intel, ip);
             ui.label(if brief.country.is_empty() {
-                RichText::new("–").color(FAINT)
+                RichText::new("–").color(theme::faint())
             } else {
-                RichText::new(brief.country).color(MUTED)
+                RichText::new(brief.country).color(theme::muted())
             });
         }
         None => {
-            ui.label(RichText::new("Waiting for others to connect").color(MUTED));
-            ui.label(RichText::new("–").color(FAINT));
+            ui.label(RichText::new("Waiting for others to connect").color(theme::muted()));
+            ui.label(RichText::new("–").color(theme::faint()));
         }
     }
     let (reach, color) = crate::views::connections::reach(socket);
     ui.label(RichText::new(reach).color(color));
     let port = socket.remote.map_or(socket.local.port(), |r| r.port());
-    ui.label(RichText::new(format!("{} {port}", socket.protocol.label())).color(MUTED));
-    ui.label(RichText::new(socket.state_label()).color(MUTED));
+    ui.label(RichText::new(format!("{} {port}", socket.protocol.label())).color(theme::muted()));
+    ui.label(RichText::new(socket.state_label()).color(theme::muted()));
     match info.and_then(|i| i.traffic).filter(|_| measuring) {
         Some(t) if t.rate() >= 1.0 => {
             ui.label(
@@ -875,7 +875,7 @@ impl App {
 
 /// The Usage page's Customize menu: which parts and columns show.
 fn customize(ui: &mut Ui, prefs: &mut UsagePrefs) {
-    ui.label(widgets::small("Show").color(MUTED));
+    ui.label(widgets::small("Show").color(theme::muted()));
     ui.checkbox(
         &mut prefs.stats,
         "Figures: downloaded, uploaded, biggest and steady users",
@@ -883,7 +883,7 @@ fn customize(ui: &mut Ui, prefs: &mut UsagePrefs) {
     ui.checkbox(&mut prefs.chart, "Usage chart");
     ui.checkbox(&mut prefs.more, "Who this PC talks to now, and adapters");
     ui.separator();
-    ui.label(widgets::small("Program list columns").color(MUTED));
+    ui.label(widgets::small("Program list columns").color(theme::muted()));
     for col in ProgramCol::ALL {
         let mut on = prefs.columns.contains(&col);
         if ui
@@ -903,7 +903,7 @@ fn customize(ui: &mut Ui, prefs: &mut UsagePrefs) {
         }
     }
     ui.separator();
-    ui.label(widgets::small("\"Over time\" column").color(MUTED));
+    ui.label(widgets::small("\"Over time\" column").color(theme::muted()));
     ui.horizontal(|ui| {
         ui.selectable_value(&mut prefs.trend, TrendStyle::Line, "Line");
         ui.selectable_value(&mut prefs.trend, TrendStyle::Candles, "Candles");
