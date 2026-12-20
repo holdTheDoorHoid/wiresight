@@ -824,8 +824,9 @@ impl eframe::App for App {
             };
         if let Some(pid) = self.selected.filter(|_| detail_views) {
             egui::Panel::right("detail")
-                .exact_size(384.0)
-                .resizable(false)
+                .default_size(430.0)
+                .size_range(360.0..=760.0)
+                .resizable(true)
                 .show_separator_line(false)
                 .frame(Frame::new().fill(SURFACE).inner_margin(Margin::same(20)))
                 .show(ui, |ui| self.detail(ui, pid));

@@ -600,6 +600,9 @@ impl App {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                // Keep everything inside the panel: long lines wrap rather
+                // than widen it past its edge.
+                ui.set_max_width(ui.available_width() - 8.0);
                 for finding in &process.findings {
                     let color = theme::severity_color(finding.severity);
                     egui::Frame::new()
@@ -694,6 +697,7 @@ impl App {
                 });
                 egui::Grid::new("activity")
                     .num_columns(2)
+                    .max_col_width(ui.available_width() - 110.0)
                     .spacing([18.0, 5.0])
                     .show(ui, |ui| {
                         let line = |ui: &mut Ui, label: &str, value: String| {
@@ -854,6 +858,7 @@ impl App {
         };
         egui::Grid::new("network")
             .num_columns(2)
+            .max_col_width(ui.available_width() - 110.0)
             .spacing([18.0, 5.0])
             .show(ui, |ui| {
                 ui.label(widgets::muted("Now"));
@@ -910,7 +915,7 @@ impl App {
                     &u.series_up,
                     egui::Vec2::new(ui.available_width(), 46.0),
                 );
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     widgets::pattern_badge(ui, u.pattern);
                     ui.label(widgets::small(format!(
                         "{} total, average {}, peak {}, {:.0}% of all traffic",

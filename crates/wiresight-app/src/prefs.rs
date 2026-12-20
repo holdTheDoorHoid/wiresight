@@ -209,12 +209,116 @@ impl Default for OverviewPrefs {
     }
 }
 
+/// A column of the program list on the Usage page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ProgramCol {
+    /// Allowed or blocked by the firewall, with a menu to change it.
+    Access,
+    Pattern,
+    /// Use over the span, as a line or candles.
+    Trend,
+    /// Rate this moment.
+    Now,
+    Down,
+    Up,
+    Total,
+    /// Connections this program opened to others.
+    Out,
+    /// Connections others opened to this program, and its open ports.
+    In,
+}
+
+impl ProgramCol {
+    pub const ALL: [ProgramCol; 9] = [
+        ProgramCol::Access,
+        ProgramCol::Pattern,
+        ProgramCol::Trend,
+        ProgramCol::Now,
+        ProgramCol::Down,
+        ProgramCol::Up,
+        ProgramCol::Total,
+        ProgramCol::Out,
+        ProgramCol::In,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ProgramCol::Access => "Firewall",
+            ProgramCol::Pattern => "Pattern",
+            ProgramCol::Trend => "Over time",
+            ProgramCol::Now => "Right now",
+            ProgramCol::Down => "Downloaded",
+            ProgramCol::Up => "Uploaded",
+            ProgramCol::Total => "Total",
+            ProgramCol::Out => "Out",
+            ProgramCol::In => "In",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            ProgramCol::Access => "Allowed or blocked by the firewall; click to change",
+            ProgramCol::Pattern => "Steady, on and off, short bursts, or quiet",
+            ProgramCol::Trend => "Use over the period, as a line or candles",
+            ProgramCol::Now => "Download and upload rate this moment",
+            ProgramCol::Down => "Downloaded in the period",
+            ProgramCol::Up => "Uploaded in the period",
+            ProgramCol::Total => "Downloaded plus uploaded in the period",
+            ProgramCol::Out => "Connections this program opened to other devices, now",
+            ProgramCol::In => "Connections others opened to this program, now, and its open ports",
+        }
+    }
+}
+
+/// How the "Over time" column of the program list is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TrendStyle {
+    #[default]
+    Line,
+    /// Slowest, typical and fastest moments per stretch, as small candles.
+    Candles,
+}
+
+/// What the Usage page shows; set with its Customize menu.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UsagePrefs {
+    /// Downloaded, Uploaded, Biggest user and Steady users.
+    pub stats: bool,
+    pub chart: bool,
+    /// Who this PC talks to now, and network adapters.
+    pub more: bool,
+    pub columns: Vec<ProgramCol>,
+    pub trend: TrendStyle,
+}
+
+impl Default for UsagePrefs {
+    fn default() -> Self {
+        UsagePrefs {
+            stats: true,
+            chart: true,
+            more: true,
+            columns: vec![
+                ProgramCol::Access,
+                ProgramCol::Pattern,
+                ProgramCol::Trend,
+                ProgramCol::Now,
+                ProgramCol::Total,
+                ProgramCol::Out,
+                ProgramCol::In,
+            ],
+            trend: TrendStyle::Line,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
     pub refresh_secs: f32,
     pub collector: Config,
     pub overview: OverviewPrefs,
+    pub usage: UsagePrefs,
     pub process_columns: Vec<ProcCol>,
     pub process_sort: (ProcCol, bool),
     pub connection_columns: Vec<ConnCol>,
@@ -322,6 +426,7 @@ impl Default for Prefs {
             refresh_secs: 2.0,
             collector: Config::default(),
             overview: OverviewPrefs::default(),
+            usage: UsagePrefs::default(),
             process_columns: ProcCol::DEFAULT.to_vec(),
             process_sort: (ProcCol::Status, true),
             connection_columns: ConnCol::DEFAULT.to_vec(),

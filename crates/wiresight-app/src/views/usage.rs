@@ -8,8 +8,12 @@ use std::path::PathBuf;
 
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, Vec2};
 use wiresight_collect::UsageRow;
+use wiresight_collect::firewall::program::DefaultAction;
 use wiresight_collect::intel::Intel;
-use wiresight_core::{ProcessEntry, Snapshot, Socket};
+use wiresight_core::{ProcessEntry, Protocol, Snapshot, Socket};
+
+use crate::prefs::{ProgramCol, TrendStyle, UsagePrefs};
+use crate::views::firewall::access::Access;
 
 use crate::app::App;
 use crate::format;
@@ -76,6 +80,12 @@ struct ProgramRow<'a> {
     up_now: f64,
     /// Indexes into the snapshot's sockets that reach past this PC.
     sockets: Vec<usize>,
+    /// Connections it opened to others.
+    out: usize,
+    /// Connections others opened to it.
+    inbound: usize,
+    /// Ports it keeps open for others to connect to.
+    open_ports: usize,
 }
 
 impl ProgramRow<'_> {
@@ -103,6 +113,9 @@ fn program_rows<'a>(usage: &'a [UsageRow], snapshot: &Snapshot) -> Vec<ProgramRo
             down_now: 0.0,
             up_now: 0.0,
             sockets: Vec::new(),
+            out: 0,
+            inbound: 0,
+            open_ports: 0,
         })
         .collect();
     let mut index: std::collections::HashMap<String, usize> = rows
@@ -135,18 +148,49 @@ fn program_rows<'a>(usage: &'a [UsageRow], snapshot: &Snapshot) -> Vec<ProgramRo
                     down_now: 0.0,
                     up_now: 0.0,
                     sockets: Vec::new(),
+                    out: 0,
+                    inbound: 0,
+                    open_ports: 0,
                 });
                 index.insert(key, rows.len() - 1);
                 rows.len() - 1
             }
         };
+        let (out, inbound, open_ports) = directions(snapshot, &reaching);
         let row = &mut rows[at];
         row.pids.push(process.info.pid);
         row.down_now += traffic.down_per_sec;
         row.up_now += traffic.up_per_sec;
         row.sockets.extend(reaching);
+        row.out += out;
+        row.inbound += inbound;
+        row.open_ports += open_ports;
     }
     rows
+}
+
+/// Of one process's sockets: connections it opened, connections opened
+/// to it (on a port it listens on), and its open ports.
+fn directions(snapshot: &Snapshot, sockets: &[usize]) -> (usize, usize, usize) {
+    let listening: HashSet<u16> = sockets
+        .iter()
+        .filter_map(|&i| snapshot.sockets.get(i))
+        .filter(|s| s.is_listener())
+        .map(|s| s.local.port())
+        .collect();
+    let (mut out, mut inbound, mut open) = (0, 0, 0);
+    for socket in sockets.iter().filter_map(|&i| snapshot.sockets.get(i)) {
+        match socket.remote {
+            None => open += 1,
+            Some(_)
+                if socket.protocol == Protocol::Tcp && listening.contains(&socket.local.port()) =>
+            {
+                inbound += 1
+            }
+            Some(_) => out += 1,
+        }
+    }
+    (out, inbound, open)
 }
 
 fn matches(row: &ProgramRow, snapshot: &Snapshot, intel: &Intel, needle: &str) -> bool {
@@ -178,14 +222,35 @@ pub(crate) enum ListAction {
     Connections(String),
     /// Show what is known about a remote address.
     Address(IpAddr),
+    /// Give a program its own firewall default.
+    SetAccess(PathBuf, DefaultAction),
+    /// Open the firewall settings for a program.
+    FirewallSettings(PathBuf),
 }
 
-/// Fixed widths of the list's columns, after the name.
-const W_PATTERN: f32 = 96.0;
-const W_TREND: f32 = 120.0;
-const W_NOW: f32 = 150.0;
-const W_TOTAL: f32 = 84.0;
-const W_CONNS: f32 = 92.0;
+/// Firewall status of each program, by path; empty when the firewall is
+/// not running.
+pub(crate) type AccessMap = std::collections::HashMap<PathBuf, Access>;
+
+/// Width of a column of the program list.
+fn width(col: ProgramCol) -> f32 {
+    match col {
+        ProgramCol::Access => 96.0,
+        ProgramCol::Pattern => 90.0,
+        ProgramCol::Trend => 120.0,
+        ProgramCol::Now => 130.0,
+        ProgramCol::Down | ProgramCol::Up | ProgramCol::Total => 84.0,
+        ProgramCol::Out => 48.0,
+        ProgramCol::In => 84.0,
+    }
+}
+
+fn right_aligned(col: ProgramCol) -> bool {
+    !matches!(
+        col,
+        ProgramCol::Access | ProgramCol::Pattern | ProgramCol::Trend
+    )
+}
 
 /// The list of programs. Each row opens to show the program's
 /// connections.
@@ -199,6 +264,8 @@ pub(crate) fn program_list(
     open: &mut HashSet<String>,
     sort: &mut ListSort,
     measuring: bool,
+    prefs: &UsagePrefs,
+    access: &AccessMap,
 ) -> Option<ListAction> {
     let mut action = None;
     let mut rows: Vec<ProgramRow> = program_rows(usage, snapshot)
@@ -242,15 +309,18 @@ pub(crate) fn program_list(
         return None;
     }
 
+    let cols = &prefs.columns;
     // Column headings.
     let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 20.0), Sense::hover());
-    let cols = columns(head);
-    put(ui, cols[0], false, |ui| heading(ui, "Program"));
-    put(ui, cols[1], false, |ui| heading(ui, "Pattern"));
-    put(ui, cols[2], false, |ui| heading(ui, "Over time"));
-    put(ui, cols[3], true, |ui| heading(ui, "Right now"));
-    put(ui, cols[4], true, |ui| heading(ui, "Total"));
-    put(ui, cols[5], true, |ui| heading(ui, "Connections"));
+    let (name_rect, rects) = layout(head, cols);
+    put(ui, name_rect, false, |ui| {
+        heading(ui, "Program", "The program, and how many of it run")
+    });
+    for (&col, &rect) in cols.iter().zip(&rects) {
+        put(ui, rect, right_aligned(col), |ui| {
+            heading(ui, col.label(), col.describe())
+        });
+    }
     ui.separator();
 
     let shown = rows.len().min(MOST_PROGRAMS);
@@ -265,7 +335,7 @@ pub(crate) fn program_list(
                 theme::CARD_HOVER.gamma_multiply(if is_open { 0.5 } else { 0.8 }),
             );
         }
-        let cols = columns(rect);
+        let (name_rect, rects) = layout(rect, cols);
         // The open or closed marker: a small triangle.
         let c = egui::pos2(rect.left() + ARROW / 2.0, rect.center().y);
         let points = if is_open {
@@ -286,7 +356,7 @@ pub(crate) fn program_list(
             MUTED,
             egui::Stroke::NONE,
         ));
-        put(ui, cols[0], false, |ui| {
+        put(ui, name_rect, false, |ui| {
             widgets::program_icon(ui, Program::new(row.exe.as_deref(), &row.name));
             let name = if row.pids.len() > 1 {
                 format!("{} ({})", row.name, row.pids.len())
@@ -295,55 +365,13 @@ pub(crate) fn program_list(
             };
             ui.add(egui::Label::new(name).truncate().selectable(false));
         });
-        put(ui, cols[1], false, |ui| match row.usage {
-            Some(u) => widgets::pattern_badge(ui, u.pattern),
-            None => {
-                ui.label(widgets::small("–"));
-            }
-        });
-        put(ui, cols[2], false, |ui| {
-            if let Some(u) = row.usage {
-                widgets::sparkline(
-                    ui,
-                    &u.series_down,
-                    &u.series_up,
-                    Vec2::new(W_TREND - 10.0, 20.0),
-                );
-            }
-        });
-        put(ui, cols[3], true, |ui| {
-            if !measuring {
-                ui.label(widgets::small("–"));
-            } else if row.now() < 1.0 {
-                ui.label(widgets::small("idle"));
-            } else {
-                ui.label(
-                    RichText::new(format!("↑ {}", format::rate(row.up_now)))
-                        .color(theme::UP)
-                        .size(12.0),
-                );
-                ui.label(
-                    RichText::new(format!("↓ {}", format::rate(row.down_now)))
-                        .color(theme::DOWN)
-                        .size(12.0),
-                );
-            }
-        });
-        put(ui, cols[4], true, |ui| {
-            if row.usage.is_some() {
-                ui.label(widgets::bytes_text(row.total()));
-            } else {
-                ui.label(widgets::small("–"));
-            }
-        });
-        put(ui, cols[5], true, |ui| {
-            let n = row.sockets.len();
-            ui.label(if n == 0 {
-                RichText::new("none").color(FAINT)
-            } else {
-                RichText::new(n.to_string())
+        for (&col, &cell) in cols.iter().zip(&rects) {
+            put(ui, cell, right_aligned(col), |ui| {
+                if let Some(a) = column_cell(ui, col, row, prefs, access, measuring) {
+                    action = Some(a);
+                }
             });
-        });
+        }
         let response = response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(match &row.exe {
@@ -370,31 +398,229 @@ pub(crate) fn program_list(
     action
 }
 
+/// One cell of a program's row. Returns a firewall change asked for.
+fn column_cell(
+    ui: &mut Ui,
+    col: ProgramCol,
+    row: &ProgramRow,
+    prefs: &UsagePrefs,
+    access: &AccessMap,
+    measuring: bool,
+) -> Option<ListAction> {
+    let dash = |ui: &mut Ui| {
+        ui.label(widgets::small("–"));
+    };
+    match col {
+        ProgramCol::Access => return access_cell(ui, row, access),
+        ProgramCol::Pattern => match row.usage {
+            Some(u) => widgets::pattern_badge(ui, u.pattern),
+            None => dash(ui),
+        },
+        ProgramCol::Trend => {
+            if let Some(u) = row.usage {
+                let size = Vec2::new(width(col) - 10.0, 20.0);
+                match prefs.trend {
+                    TrendStyle::Line => {
+                        widgets::sparkline(ui, &u.series_down, &u.series_up, size);
+                    }
+                    TrendStyle::Candles => mini_candles(ui, &u.series_down, &u.series_up, size),
+                }
+            }
+        }
+        ProgramCol::Now => {
+            if !measuring {
+                dash(ui);
+            } else if row.now() < 1.0 {
+                ui.label(widgets::small("idle"));
+            } else {
+                ui.label(
+                    RichText::new(format!("↑ {}", format::rate(row.up_now)))
+                        .color(theme::UP)
+                        .size(12.0),
+                );
+                ui.label(
+                    RichText::new(format!("↓ {}", format::rate(row.down_now)))
+                        .color(theme::DOWN)
+                        .size(12.0),
+                );
+            }
+        }
+        ProgramCol::Down | ProgramCol::Up | ProgramCol::Total => match row.usage {
+            Some(u) => {
+                let (bytes, color) = match col {
+                    ProgramCol::Down => (u.total_down, theme::DOWN),
+                    ProgramCol::Up => (u.total_up, theme::UP),
+                    _ => (u.total(), theme::TEXT),
+                };
+                ui.label(widgets::bytes_text(bytes).color(color));
+            }
+            None => dash(ui),
+        },
+        ProgramCol::Out => {
+            ui.label(count_text(row.out))
+                .on_hover_text(format!("{} connections opened by this program", row.out));
+        }
+        ProgramCol::In => {
+            let text = if row.open_ports > 0 {
+                format!("{} · {} open", row.inbound, row.open_ports)
+            } else {
+                row.inbound.to_string()
+            };
+            let color = if row.inbound > 0 {
+                theme::WARNING
+            } else if row.open_ports > 0 {
+                MUTED
+            } else {
+                FAINT
+            };
+            ui.label(RichText::new(text).color(color))
+                .on_hover_text(format!(
+                    "{} connections opened to this program by others; {} ports open for others \
+                 to connect to",
+                    row.inbound, row.open_ports
+                ));
+        }
+    }
+    None
+}
+
+fn count_text(n: usize) -> RichText {
+    if n == 0 {
+        RichText::new("0").color(FAINT)
+    } else {
+        RichText::new(n.to_string())
+    }
+}
+
+/// Allowed or Blocked, as a button with a menu to change it.
+fn access_cell(ui: &mut Ui, row: &ProgramRow, access: &AccessMap) -> Option<ListAction> {
+    let Some(exe) = &row.exe else {
+        ui.label(widgets::small("–"))
+            .on_hover_text("Rules need the program's file, which is not known");
+        return None;
+    };
+    let Some(state) = access.get(exe) else {
+        ui.label(widgets::small("–"))
+            .on_hover_text("The firewall runs when Wiresight runs as administrator");
+        return None;
+    };
+    let color = match state.label() {
+        "Allowed" => theme::OK,
+        "Blocked" => theme::ALERT,
+        _ => theme::WARNING,
+    };
+    let mut action = None;
+    let button = egui::Button::new(RichText::new(state.label()).color(color).size(12.5))
+        .fill(color.gamma_multiply(0.12))
+        .stroke(egui::Stroke::new(1.0, color.gamma_multiply(0.5)))
+        .corner_radius(egui::CornerRadius::same(10));
+    let response = ui.add(button).on_hover_text(match state.default {
+        DefaultAction::Mode => "Follows the firewall mode. Click to change.",
+        DefaultAction::Allow => "Has its own Allow setting. Click to change.",
+        DefaultAction::Block => "Has its own Block setting. Click to change.",
+        DefaultAction::Ask => "You are asked when it connects. Click to change.",
+    });
+    egui::Popup::menu(&response).show(|ui| {
+        ui.set_min_width(220.0);
+        for (default, text) in [
+            (DefaultAction::Allow, "Allow"),
+            (DefaultAction::Block, "Block, in and out"),
+            (DefaultAction::Ask, "Ask me when it connects"),
+            (DefaultAction::Mode, "Follow the firewall mode"),
+        ] {
+            if ui
+                .add(egui::Button::selectable(state.default == default, text))
+                .clicked()
+            {
+                action = Some(ListAction::SetAccess(exe.clone(), default));
+                ui.close();
+            }
+        }
+        ui.separator();
+        if ui.button("More firewall settings…").clicked() {
+            action = Some(ListAction::FirewallSettings(exe.clone()));
+            ui.close();
+        }
+    });
+    action
+}
+
+/// Use over the span as small candles: each covers a stretch of buckets,
+/// from its slowest to its fastest moment, the body from first to last.
+fn mini_candles(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) {
+    const CANDLES: usize = 12;
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let total: Vec<f32> = down
+        .iter()
+        .zip(up.iter().chain(std::iter::repeat(&0.0)))
+        .map(|(d, u)| d + u)
+        .collect();
+    if total.is_empty() {
+        return;
+    }
+    let max = total
+        .iter()
+        .copied()
+        .fold(0.0_f32, f32::max)
+        .max(f32::MIN_POSITIVE);
+    let per = total.len().div_ceil(CANDLES).max(1);
+    let groups: Vec<&[f32]> = total.chunks(per).collect();
+    let slot = rect.width() / groups.len() as f32;
+    let y = |v: f32| rect.bottom() - 1.0 - (v / max) * (rect.height() - 2.0);
+    let painter = ui.painter();
+    for (i, g) in groups.iter().enumerate() {
+        let (first, last) = (g[0], g[g.len() - 1]);
+        let low = g.iter().copied().fold(f32::MAX, f32::min);
+        let high = g.iter().copied().fold(0.0_f32, f32::max);
+        let x = rect.left() + slot * (i as f32 + 0.5);
+        let color = if last >= first {
+            theme::DOWN
+        } else {
+            theme::UP
+        };
+        painter.line_segment(
+            [egui::pos2(x, y(high)), egui::pos2(x, y(low))],
+            egui::Stroke::new(1.0, color),
+        );
+        let (top, bottom) = (y(first.max(last)), y(first.min(last)));
+        let body = egui::Rect::from_min_max(
+            egui::pos2(x - (slot * 0.32).max(1.0), top),
+            egui::pos2(x + (slot * 0.32).max(1.0), bottom.max(top + 1.5)),
+        );
+        painter.rect_filled(body, egui::CornerRadius::same(1), color);
+    }
+}
+
 /// Room for the open or closed marker before the name.
 const ARROW: f32 = 18.0;
 /// Space between columns.
 const GAP: f32 = 12.0;
 
-/// The six column areas of a row: name, pattern, trend, now, total and
-/// connections. The name takes what the fixed columns leave.
-fn columns(row: egui::Rect) -> [egui::Rect; 6] {
-    let fixed = [W_PATTERN, W_TREND, W_NOW, W_TOTAL, W_CONNS];
-    let used: f32 = fixed.iter().sum::<f32>() + GAP * fixed.len() as f32 + ARROW + 8.0;
-    let name = (row.width() - used).max(120.0);
+/// The name's area and each shown column's area in a row. The name takes
+/// what the columns leave.
+fn layout(row: egui::Rect, cols: &[ProgramCol]) -> (egui::Rect, Vec<egui::Rect>) {
+    let fixed: f32 = cols.iter().map(|&c| width(c) + GAP).sum();
+    let name = (row.width() - fixed - ARROW - 8.0).max(120.0);
+    let span = |x: f32, w: f32| {
+        egui::Rect::from_min_max(egui::pos2(x, row.top()), egui::pos2(x + w, row.bottom()))
+    };
     let mut x = row.left() + ARROW;
-    let mut out = [egui::Rect::NOTHING; 6];
-    for (i, width) in std::iter::once(name).chain(fixed).enumerate() {
-        out[i] = egui::Rect::from_min_max(
-            egui::pos2(x, row.top()),
-            egui::pos2(x + width, row.bottom()),
-        );
-        x += width + GAP;
-    }
-    out
+    let name_rect = span(x, name);
+    x += name + GAP;
+    let rects = cols
+        .iter()
+        .map(|&c| {
+            let r = span(x, width(c));
+            x += width(c) + GAP;
+            r
+        })
+        .collect();
+    (name_rect, rects)
 }
 
-fn heading(ui: &mut Ui, text: &str) {
-    ui.label(widgets::small(text).color(MUTED));
+fn heading(ui: &mut Ui, text: &str, tip: &str) {
+    ui.label(widgets::small(text).color(MUTED))
+        .on_hover_text(tip);
 }
 
 /// Draw into one cell, its content to the left or right.
@@ -612,6 +838,14 @@ impl App {
                     self.usage_page.tab = tab;
                 }
             }
+            if self.usage_page.tab == UsageTab::Programs {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.menu_button("Customize", |ui| {
+                        ui.set_min_width(250.0);
+                        customize(ui, &mut self.prefs.usage);
+                    });
+                });
+            }
         });
     }
 
@@ -631,7 +865,52 @@ impl App {
                 self.search = name;
             }
             ListAction::Address(ip) => self.show_address(ip),
+            ListAction::SetAccess(program, default) => self.set_program_default(&program, default),
+            ListAction::FirewallSettings(program) => {
+                self.firewall_request(crate::views::firewall::Request::ProgramSettings(program))
+            }
         }
+    }
+}
+
+/// The Usage page's Customize menu: which parts and columns show.
+fn customize(ui: &mut Ui, prefs: &mut UsagePrefs) {
+    ui.label(widgets::small("Show").color(MUTED));
+    ui.checkbox(
+        &mut prefs.stats,
+        "Figures: downloaded, uploaded, biggest and steady users",
+    );
+    ui.checkbox(&mut prefs.chart, "Usage chart");
+    ui.checkbox(&mut prefs.more, "Who this PC talks to now, and adapters");
+    ui.separator();
+    ui.label(widgets::small("Program list columns").color(MUTED));
+    for col in ProgramCol::ALL {
+        let mut on = prefs.columns.contains(&col);
+        if ui
+            .checkbox(&mut on, col.label())
+            .on_hover_text(col.describe())
+            .changed()
+        {
+            if on {
+                prefs.columns.push(col);
+                // Keep the columns in their usual order.
+                prefs
+                    .columns
+                    .sort_by_key(|c| ProgramCol::ALL.iter().position(|a| a == c));
+            } else {
+                prefs.columns.retain(|c| *c != col);
+            }
+        }
+    }
+    ui.separator();
+    ui.label(widgets::small("\"Over time\" column").color(MUTED));
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut prefs.trend, TrendStyle::Line, "Line");
+        ui.selectable_value(&mut prefs.trend, TrendStyle::Candles, "Candles");
+    });
+    ui.separator();
+    if ui.button("Reset to the defaults").clicked() {
+        *prefs = UsagePrefs::default();
     }
 }
 

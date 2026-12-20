@@ -523,46 +523,51 @@ impl App {
                     .iter()
                     .filter(|r| r.pattern == wiresight_collect::Pattern::Sustained)
                     .count();
-                ui.columns(4, |columns| {
-                    widgets::stat(
-                        &mut columns[0],
-                        "Downloaded",
-                        &format::bytes(down),
-                        &phrase,
-                        theme::DOWN,
-                    );
-                    widgets::stat(
-                        &mut columns[1],
-                        "Uploaded",
-                        &format::bytes(up),
-                        &phrase,
-                        theme::UP,
-                    );
-                    widgets::stat(
-                        &mut columns[2],
-                        "Biggest user",
-                        busiest.map_or("–", |b| b.name.as_str()),
-                        &busiest.map_or(String::new(), |b| {
-                            format!("{:.0}% of the traffic", b.share * 100.0)
-                        }),
-                        theme::TEXT,
-                    );
-                    widgets::stat(
-                        &mut columns[3],
-                        "Steady users",
-                        &sustained.to_string(),
-                        "busy most of the window",
-                        if sustained > 0 {
-                            theme::WARNING
-                        } else {
-                            theme::TEXT
-                        },
-                    );
-                });
-                ui.add_space(8.0);
+                if self.prefs.usage.stats {
+                    ui.columns(4, |columns| {
+                        widgets::stat(
+                            &mut columns[0],
+                            "Downloaded",
+                            &format::bytes(down),
+                            &phrase,
+                            theme::DOWN,
+                        );
+                        widgets::stat(
+                            &mut columns[1],
+                            "Uploaded",
+                            &format::bytes(up),
+                            &phrase,
+                            theme::UP,
+                        );
+                        widgets::stat(
+                            &mut columns[2],
+                            "Biggest user",
+                            busiest.map_or("–", |b| b.name.as_str()),
+                            &busiest.map_or(String::new(), |b| {
+                                format!("{:.0}% of the traffic", b.share * 100.0)
+                            }),
+                            theme::TEXT,
+                        );
+                        widgets::stat(
+                            &mut columns[3],
+                            "Steady users",
+                            &sustained.to_string(),
+                            "busy most of the window",
+                            if sustained > 0 {
+                                theme::WARNING
+                            } else {
+                                theme::TEXT
+                            },
+                        );
+                    });
+                    ui.add_space(8.0);
+                }
 
                 self.usage_table(ui, &usage, &needle, measuring);
                 ui.add_space(8.0);
+                if !self.prefs.usage.more {
+                    return;
+                }
                 egui::CollapsingHeader::new(
                     widgets::strong("More: who this PC talks to now, and network adapters")
                         .size(15.0),
@@ -604,6 +609,23 @@ impl App {
         let mut list_sort = self.usage_page.list_sort;
         let mut list_action = None;
         let mut scroll_to_list = self.usage_page.scroll_to_list;
+        let list_prefs = self.prefs.usage.clone();
+        let access: crate::views::usage::AccessMap = if list_prefs
+            .columns
+            .contains(&crate::prefs::ProgramCol::Access)
+        {
+            let mut paths: Vec<std::path::PathBuf> =
+                usage.iter().filter_map(|r| r.exe.clone()).collect();
+            paths.extend(snapshot.processes.iter().filter_map(|p| p.info.exe.clone()));
+            paths.sort();
+            paths.dedup();
+            paths
+                .into_iter()
+                .filter_map(|p| self.program_access(&p).map(|a| (p, a)))
+                .collect()
+        } else {
+            Default::default()
+        };
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -718,7 +740,9 @@ impl App {
                 });
             });
             ui.add_space(4.0);
-            if let Some(range) = charts::usage_chart(ui, &chart, style, picked, 220.0) {
+            if list_prefs.chart
+                && let Some(range) = charts::usage_chart(ui, &chart, style, picked, 220.0)
+            {
                 picked = (picked != Some(range)).then_some(range);
             }
             if let Some((start, end)) = picked {
@@ -762,6 +786,8 @@ impl App {
                     &mut list_open,
                     &mut list_sort,
                     measuring,
+                    &list_prefs,
+                    &access,
                 );
                 return;
             }

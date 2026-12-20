@@ -5,6 +5,7 @@
 //! threat lists in `firewall/threats.rs`, CrowdSec (engine link,
 //! auto-block decisions, reputation, blocklists) in `firewall/crowdsec.rs`.
 
+pub(crate) mod access;
 mod ask;
 mod bulk;
 mod cleanup;
