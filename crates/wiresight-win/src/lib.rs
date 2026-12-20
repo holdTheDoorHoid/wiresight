@@ -44,6 +44,8 @@ mod signature;
 #[cfg(windows)]
 mod startup;
 #[cfg(windows)]
+mod task;
+#[cfg(windows)]
 mod tray;
 #[cfg(windows)]
 mod version;
@@ -110,6 +112,8 @@ pub use services::{ServiceInfo, services_by_pid};
 pub use signature::verify_signature;
 #[cfg(windows)]
 pub use startup::{set_startup_command, startup_command};
+#[cfg(windows)]
+pub use task::{SignInTask, remove_sign_in_task, set_sign_in_task, sign_in_task};
 #[cfg(windows)]
 pub use tray::{Tray, TrayEvent, TrayState};
 #[cfg(windows)]
@@ -191,6 +195,21 @@ mod fallback {
     }
     pub fn set_startup_command(_name: &str, _command: Option<&str>) -> Result<(), String> {
         Err("only on Windows".into())
+    }
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SignInTask {
+        pub program: String,
+        pub arguments: String,
+        pub highest: bool,
+    }
+    pub fn sign_in_task(_name: &str) -> Result<Option<SignInTask>, String> {
+        Ok(None)
+    }
+    pub fn set_sign_in_task(_name: &str, _program: &Path, _arguments: &str) -> Result<(), String> {
+        Err("only on Windows".into())
+    }
+    pub fn remove_sign_in_task(_name: &str) -> Result<(), String> {
+        Ok(())
     }
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum TrayEvent {

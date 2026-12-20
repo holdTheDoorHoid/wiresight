@@ -165,6 +165,8 @@ pub struct Background {
     pub tray: bool,
     /// Closing the window keeps Wiresight running in the notification area.
     pub close_to_tray: bool,
+    /// Ask Windows for administrator rights whenever Wiresight starts.
+    pub always_admin: bool,
 }
 
 impl Default for Background {
@@ -172,6 +174,7 @@ impl Default for Background {
         Background {
             tray: true,
             close_to_tray: true,
+            always_admin: false,
         }
     }
 }

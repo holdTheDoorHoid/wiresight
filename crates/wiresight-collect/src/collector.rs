@@ -263,9 +263,9 @@ pub fn spawn(
 
 /// Start this program again with administrator rights. The caller should
 /// close itself once this returns `Ok`.
-pub fn restart_elevated() -> Result<(), String> {
+pub fn restart_elevated(arguments: &str) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    wiresight_win::run_elevated(&exe, "").map_err(|e| e.to_string())
+    wiresight_win::run_elevated(&exe, arguments).map_err(|e| e.to_string())
 }
 
 fn run(mut state: State, shared: Arc<Shared>, wake: Receiver<()>, on_update: impl Fn()) {

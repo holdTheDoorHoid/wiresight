@@ -292,8 +292,12 @@ impl App {
 
     /// Start again as administrator and close this window.
     pub(crate) fn restart_as_admin(&mut self, ctx: &egui::Context) {
-        match wiresight_collect::restart_elevated() {
-            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+        match wiresight_collect::restart_elevated("") {
+            Ok(()) => {
+                // Really close, rather than hide in the notification area.
+                self.shell.quitting = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
             Err(e) => self.restart_error = Some(e),
         }
     }

@@ -62,7 +62,12 @@ cloud service behind it.
 - **Tray and mini viewer** – a notification-area icon with Open, Snooze,
   Incognito, Mini viewer and Quit; closing the window can keep Wiresight
   running there, and it can start when you sign in to Windows (`--background`
-  starts it hidden). The mini viewer is a small traffic graph that stays on
+  starts it hidden). *Always run as administrator* asks Windows for those
+  rights whenever Wiresight opens; at sign-in it then starts with them
+  without asking, through a scheduled task named Wiresight that it sets up
+  the first time it runs as administrator. Keep Wiresight under Program Files
+  when using this, so nothing running as you can swap the program that gets
+  those rights. The mini viewer is a small traffic graph that stays on
   top. *Incognito* stops recording history for everything or chosen programs.
 - **Pause** freezes the lists so they hold still while you read them.
 - **Alerts** – a list of what happened and when, driven by alert rules you

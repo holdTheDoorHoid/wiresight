@@ -34,15 +34,17 @@ pub(crate) struct Shell {
     /// Hide the window on the first frame (started with [`START_HIDDEN`]).
     pub(crate) start_hidden: bool,
     /// Really quit, rather than hide, on the next close request.
-    quitting: bool,
+    pub(crate) quitting: bool,
     /// A moment on the overview graph the user clicked.
     pub(crate) pinned: Option<f64>,
     /// Where the overview graph card was drawn, for snapshots.
     pub(crate) graph_rect: Option<egui::Rect>,
     pub(crate) data_plan: crate::views::dataplan::PlanState,
-    /// Starts with Windows (read from the registry, cached).
-    startup: Option<bool>,
+    /// How Wiresight starts with Windows (read from Windows, cached).
+    startup: Option<StartUp>,
     startup_error: Option<String>,
+    /// The start-up entries were checked against the settings once.
+    startup_synced: bool,
     /// Mini viewer: dragging started.
     mini_drag: bool,
     import: Import,
@@ -112,6 +114,72 @@ fn startup_command() -> Option<String> {
     Some(format!("\"{}\" {START_HIDDEN}", exe.display()))
 }
 
+/// How Wiresight starts with Windows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct StartUp {
+    /// The per-user Run entry, which starts it without administrator rights.
+    run_key: Option<String>,
+    /// The scheduled task, which starts it with them. An error means it
+    /// could not be read.
+    task: Result<Option<wiresight_collect::SignInTask>, String>,
+}
+
+impl StartUp {
+    fn read() -> Self {
+        StartUp {
+            run_key: wiresight_collect::startup_command(STARTUP_NAME),
+            task: wiresight_collect::sign_in_task(STARTUP_NAME),
+        }
+    }
+
+    fn has_task(&self) -> bool {
+        matches!(self.task, Ok(Some(_)))
+    }
+
+    fn starts(&self) -> bool {
+        self.run_key.is_some() || self.has_task()
+    }
+
+    /// The task is there and starts this copy of Wiresight, hidden, with
+    /// administrator rights.
+    fn task_is_current(&self) -> bool {
+        let Ok(Some(task)) = &self.task else {
+            return false;
+        };
+        let same_program = std::env::current_exe().is_ok_and(|exe| {
+            exe.to_string_lossy()
+                .eq_ignore_ascii_case(task.program.trim_matches('"'))
+        });
+        same_program && task.highest && task.arguments == START_HIDDEN
+    }
+}
+
+/// Whether `exe` sits in a folder an ordinary program could change: not
+/// under Program Files or Windows. A program started there with
+/// administrator rights could have been swapped by anything running as the
+/// user.
+fn user_changeable(exe: &std::path::Path) -> bool {
+    let protected = [
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramW6432",
+        "SystemRoot",
+    ]
+    .iter()
+    .filter_map(std::env::var_os)
+    .map(PathBuf::from);
+    let exe = exe.to_string_lossy().to_lowercase();
+    !protected
+        .map(|dir| {
+            let mut dir = dir.to_string_lossy().to_lowercase();
+            if !dir.ends_with('\\') {
+                dir.push('\\');
+            }
+            dir
+        })
+        .any(|dir| exe.starts_with(&dir))
+}
+
 fn documents() -> PathBuf {
     std::env::var_os("USERPROFILE")
         .map(|home| PathBuf::from(home).join("Documents"))
@@ -178,6 +246,7 @@ impl App {
         crate::format::set_bits(appearance.bits);
 
         self.tray_tick(ctx);
+        self.startup_tick();
 
         // Closing the window hides it in the tray when that is chosen.
         let close_requested = ctx.input(|i| i.viewport().close_requested());
@@ -524,6 +593,176 @@ impl App {
         ));
     }
 
+    /// Turn starting at sign-in on or off. With administrator rights and
+    /// "Always run as administrator", it uses the scheduled task; otherwise
+    /// the per-user Run entry.
+    fn set_start_at_sign_in(&mut self, on: bool) {
+        let elevated = wiresight_collect::is_elevated();
+        let admin = self.prefs.background.always_admin;
+        let state = StartUp::read();
+        let mut errors = Vec::new();
+        if on && admin && elevated {
+            self.use_task(&mut errors);
+        } else if on {
+            if let Err(e) =
+                wiresight_collect::set_startup_command(STARTUP_NAME, startup_command().as_deref())
+            {
+                errors.push(e);
+            }
+            if state.has_task()
+                && !admin
+                && let Err(e) = wiresight_collect::remove_sign_in_task(STARTUP_NAME)
+            {
+                errors.push(format!("the scheduled task stays: {e}"));
+            }
+        } else {
+            if let Err(e) = wiresight_collect::set_startup_command(STARTUP_NAME, None) {
+                errors.push(e);
+            }
+            if state.has_task()
+                && let Err(e) = wiresight_collect::remove_sign_in_task(STARTUP_NAME)
+            {
+                errors.push(format!("the scheduled task stays: {e}"));
+            }
+        }
+        self.shell.startup = None;
+        self.shell.startup_error = (!errors.is_empty()).then(|| errors.join("; "));
+    }
+
+    /// Register the scheduled task for this copy and drop the Run entry,
+    /// so Wiresight does not start twice.
+    fn use_task(&mut self, errors: &mut Vec<String>) {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(e) => {
+                errors.push(e.to_string());
+                return;
+            }
+        };
+        match wiresight_collect::set_sign_in_task(STARTUP_NAME, &exe, START_HIDDEN) {
+            Ok(()) => {
+                if let Err(e) = wiresight_collect::set_startup_command(STARTUP_NAME, None) {
+                    errors.push(e);
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+
+    /// Bring the start-up entries in line with "Always run as
+    /// administrator", where this run has the rights to. Changes nothing
+    /// when Wiresight does not start at sign-in.
+    pub(crate) fn sync_start_at_sign_in(&mut self) {
+        let state = StartUp::read();
+        let elevated = wiresight_collect::is_elevated();
+        let admin = self.prefs.background.always_admin;
+        let mut errors = Vec::new();
+        if state.starts() && elevated {
+            if admin && (!state.task_is_current() || state.run_key.is_some()) {
+                self.use_task(&mut errors);
+            } else if !admin && state.has_task() {
+                match wiresight_collect::set_startup_command(
+                    STARTUP_NAME,
+                    startup_command().as_deref(),
+                ) {
+                    Ok(()) => {
+                        if let Err(e) = wiresight_collect::remove_sign_in_task(STARTUP_NAME) {
+                            errors.push(format!("the scheduled task stays: {e}"));
+                        }
+                    }
+                    Err(e) => errors.push(e),
+                }
+            }
+        }
+        self.shell.startup = None;
+        self.shell.startup_error = (!errors.is_empty()).then(|| errors.join("; "));
+    }
+
+    /// Once per run: check the start-up entries against the settings.
+    pub(crate) fn startup_tick(&mut self) {
+        if std::mem::replace(&mut self.shell.startup_synced, true) || self.touring() {
+            return;
+        }
+        self.sync_start_at_sign_in();
+    }
+
+    /// A line saying how Wiresight starts, and what still needs doing.
+    fn start_up_status(&mut self, ui: &mut Ui) {
+        let Some(state) = self.shell.startup.clone() else {
+            return;
+        };
+        let elevated = self.snapshot.elevated;
+        let admin = self.prefs.background.always_admin;
+        let mut restart = false;
+        if let Err(e) = &state.task {
+            ui.label(
+                widgets::small(format!("Could not read the scheduled task: {e}"))
+                    .color(theme::WARNING),
+            );
+        }
+        if state.starts() && admin {
+            if state.task_is_current() {
+                ui.label(widgets::small(
+                    "Starts at sign-in with administrator rights, without asking, through the \
+                     Windows scheduled task named Wiresight.",
+                ));
+            } else {
+                ui.label(
+                    widgets::small(
+                        "Windows will ask for permission each time you sign in. Run Wiresight \
+                         as administrator once and it will set up a scheduled task, so it \
+                         starts without asking.",
+                    )
+                    .color(theme::WARNING),
+                );
+                restart = !elevated;
+            }
+        } else if state.has_task() && !admin {
+            ui.label(
+                widgets::small(
+                    "The scheduled task that starts Wiresight with administrator rights is \
+                     still there. Run Wiresight as administrator once to remove it.",
+                )
+                .color(theme::WARNING),
+            );
+            restart = !elevated;
+        } else if admin && !elevated {
+            ui.label(widgets::small(
+                "Takes effect the next time Wiresight starts.",
+            ));
+            restart = true;
+        }
+        if admin
+            && let Ok(exe) = std::env::current_exe()
+            && user_changeable(&exe)
+        {
+            ui.label(
+                widgets::small(format!(
+                    "Wiresight is in a folder your account can change ({}). A program \
+                     running as you could replace it and be started with administrator \
+                     rights. Keeping Wiresight under Program Files avoids that.",
+                    exe.parent()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                ))
+                .color(theme::WARNING),
+            );
+        }
+        if restart
+            && !self.touring()
+            && ui
+                .button("Restart as administrator")
+                .on_hover_text("Windows asks for permission first.")
+                .clicked()
+        {
+            let ctx = ui.ctx().clone();
+            self.restart_as_admin(&ctx);
+        }
+        if let Some(error) = &self.restart_error {
+            ui.label(widgets::small(error.clone()).color(theme::WARNING));
+        }
+    }
+
     /// Settings › General.
     pub(crate) fn general_settings(&mut self, ui: &mut Ui) {
         section(
@@ -533,25 +772,33 @@ impl App {
         );
 
         sub(ui, "Start and background");
-        let startup = *self
-            .shell
-            .startup
-            .get_or_insert_with(|| wiresight_collect::startup_command(STARTUP_NAME).is_some());
-        let mut wanted = startup;
+        let state = self.shell.startup.get_or_insert_with(StartUp::read).clone();
+        let starts = state.starts();
+        let mut wanted = starts;
         ui.checkbox(&mut wanted, "Start Wiresight when I sign in to Windows")
             .on_hover_text(
-                "Adds Wiresight to your own Windows start-up list (no administrator rights \
-                 needed). It starts in the notification area, without a window.",
+                "It starts in the notification area, without a window. Without administrator \
+                 rights this uses your own Windows start-up list; with them, a Windows \
+                 scheduled task named Wiresight.",
             );
-        if wanted != startup && !self.touring() {
-            let command = startup_command();
-            let result = wiresight_collect::set_startup_command(
-                STARTUP_NAME,
-                wanted.then_some(command.as_deref()).flatten(),
+        let mut admin = self.prefs.background.always_admin;
+        ui.checkbox(&mut admin, "Always run as administrator")
+            .on_hover_text(
+                "Administrator rights let the firewall block programs and show every \
+                 program's connections. When you open Wiresight, Windows asks for permission \
+                 first. When it starts at sign-in, it starts with them without asking, once \
+                 Wiresight has run as administrator one time to set that up.",
             );
-            self.shell.startup = None;
-            self.shell.startup_error = result.err();
+        if !self.touring() {
+            if wanted != starts {
+                self.set_start_at_sign_in(wanted);
+            }
+            if admin != self.prefs.background.always_admin {
+                self.prefs.background.always_admin = admin;
+                self.sync_start_at_sign_in();
+            }
         }
+        self.start_up_status(ui);
         if let Some(error) = &self.shell.startup_error {
             ui.label(widgets::small(format!("Could not change it: {error}")).color(theme::WARNING));
         }

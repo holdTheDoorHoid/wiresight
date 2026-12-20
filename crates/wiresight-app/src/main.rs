@@ -35,11 +35,32 @@ fn run_window(screenshots: Option<std::path::PathBuf>, start_hidden: bool) -> Re
     .map_err(|e| e.to_string())
 }
 
+const RELAUNCHED: &str = "--relaunched";
+
 fn main() -> ExitCode {
     // Before the window starts using COM: lets host names be read from the
     // DNS cache. Without it, addresses are shown without names.
     let _ = wiresight_collect::init_com_security();
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // Added when Wiresight restarts itself as administrator, so it never
+    // tries again if Windows still starts it without those rights.
+    let relaunched = args.next_if(|a| a == RELAUNCHED).is_some();
+    let first = args.peek().cloned();
+    let window = matches!(first.as_deref(), None | Some(views::shell::START_HIDDEN));
+    if window
+        && !relaunched
+        && prefs::Prefs::load().background.always_admin
+        && !wiresight_collect::is_elevated()
+    {
+        let arguments = match first.as_deref() {
+            Some(hidden) => format!("{RELAUNCHED} {hidden}"),
+            None => RELAUNCHED.to_owned(),
+        };
+        // If the prompt is declined, carry on without administrator rights.
+        if wiresight_collect::restart_elevated(&arguments).is_ok() {
+            return ExitCode::SUCCESS;
+        }
+    }
     let result = match args.next().as_deref() {
         None => run_window(None, false),
         Some(views::shell::START_HIDDEN) => run_window(None, true),

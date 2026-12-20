@@ -31,8 +31,9 @@ pub use usage::{Breakdown, BreakdownRow, Pattern, ReachFilter, UsageRow};
 pub use wiresight_win::init_com_security;
 /// The tray icon, starting with Windows, idle time and the local clock.
 pub use wiresight_win::{
-    Tray, TrayEvent, TrayState, idle_seconds, set_startup_command, startup_command,
-    utc_offset_minutes, work_area,
+    SignInTask, Tray, TrayEvent, TrayState, idle_seconds, is_elevated, remove_sign_in_task,
+    set_sign_in_task, set_startup_command, sign_in_task, startup_command, utc_offset_minutes,
+    work_area,
 };
 
 #[derive(Debug, thiserror::Error)]
