@@ -345,7 +345,7 @@ pub fn settings_changes(current: &Config, new: &Config) -> Vec<&'static str> {
     let (Ok(a), Ok(b)) = (serde_json::to_value(current), serde_json::to_value(new)) else {
         return vec!["Firewall settings"];
     };
-    let names: [(&str, &str); 19] = [
+    let names: [(&str, &str); 18] = [
         ("start_mode", "Mode when Wiresight starts"),
         ("log_blocked", "Listing blocked connections"),
         ("log_hours", "How long blocked connections are listed"),
@@ -367,7 +367,6 @@ pub fn settings_changes(current: &Config, new: &Config) -> Vec<&'static str> {
         ("cleanup_missing", "Cleanup of rules for deleted programs"),
         ("cleanup_unseen", "Cleanup of rules for unused programs"),
         ("cleanup_days", "Days before unused programs' rules go"),
-        ("custom_list", "Your own list"),
     ];
     let mut changes = Vec::new();
     let mut known = std::collections::HashSet::new();

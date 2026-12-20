@@ -19,6 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+use super::custom::{self, CUSTOM};
 use super::parse::{parse_hosts, parse_ip_list};
 use super::{
     BlockSet, FEEDS, Feed, FeedStatus, Format, ListData, Settings, ThreatIndex, block_set, feed,
@@ -64,6 +65,9 @@ struct Shared {
     revision: AtomicU64,
     stop: std::sync::atomic::AtomicBool,
     dir: Option<PathBuf>,
+    /// The address-lookup databases' folder, for your own list's countries
+    /// and network owners.
+    intel: Option<PathBuf>,
     on_change: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -134,6 +138,10 @@ impl FeedService {
             blocks: Mutex::new(None),
             revision: AtomicU64::new(1),
             stop: std::sync::atomic::AtomicBool::new(false),
+            intel: dir
+                .as_ref()
+                .and_then(|d| d.parent())
+                .map(|p| p.join("intel")),
             dir,
             on_change: Box::new(on_change),
         });
@@ -353,9 +361,50 @@ fn fetch(feed: &Feed, last_modified: Option<&str>) -> Result<Fetched, (String, b
 /// Thread state: the lists read so far.
 struct Lists {
     data: HashMap<&'static str, Arc<ListData>>,
+    /// Your own list, with what it was read from.
+    custom: Option<(custom::Key, Arc<ListData>)>,
 }
 
 impl Lists {
+    /// Read your own list again if it is on and its file (or the
+    /// databases) changed, or forget it if it is off. Returns true if
+    /// anything changed.
+    fn refresh_custom(&mut self, shared: &Shared, force: bool) -> bool {
+        let settings = lock(&shared.settings).clone();
+        if !settings.choice(&CUSTOM).on {
+            let had = self.custom.take().is_some();
+            let status = lock(&shared.status).remove(CUSTOM.id).is_some();
+            return had || status;
+        }
+        let path = settings.custom_file();
+        let key = custom::Key::of(&path, shared.intel.as_deref());
+        if !force && self.custom.as_ref().is_some_and(|(k, _)| *k == key) {
+            return false;
+        }
+        let now = unix_now();
+        let (data, status) = match custom::load(&path, shared.intel.as_deref()) {
+            Ok((data, status)) => (
+                data,
+                FeedStatus {
+                    last_try: Some(now),
+                    last_ok: Some(now),
+                    ..status
+                },
+            ),
+            Err(error) => (
+                ListData::default(),
+                FeedStatus {
+                    last_try: Some(now),
+                    error: Some(error),
+                    ..FeedStatus::default()
+                },
+            ),
+        };
+        self.custom = Some((key, Arc::new(data)));
+        lock(&shared.status).insert(CUSTOM.id, status);
+        true
+    }
+
     fn load(&mut self, shared: &Shared, feed: &'static Feed) {
         if self.data.contains_key(feed.id) {
             return;
@@ -397,21 +446,28 @@ impl Lists {
                 self.data.remove(feed.id);
             }
         }
+        self.refresh_custom(shared, false);
         let exceptions = settings.exception_set();
+        // Your own list comes first, so it keeps its entries if the block
+        // limit is reached.
+        let custom = self.custom.as_ref().map(|(_, d)| (&CUSTOM, d.clone()));
+        let all: Vec<(&'static Feed, Arc<ListData>)> = custom
+            .into_iter()
+            .chain(
+                FEEDS
+                    .iter()
+                    .filter_map(|feed| self.data.get(feed.id).map(|d| (feed, d.clone()))),
+            )
+            .collect();
         let index = ThreatIndex::new(
-            FEEDS.iter().filter_map(|feed| {
-                self.data
-                    .get(feed.id)
-                    .map(|d| (feed, settings.choice(feed), d.clone()))
-            }),
+            all.iter()
+                .map(|(feed, d)| (*feed, settings.choice(feed), d.clone())),
             exceptions.clone(),
         );
         let blocks = block_set(
-            FEEDS.iter().filter_map(|feed| {
+            all.iter().filter_map(|(feed, d)| {
                 let choice = settings.choice(feed);
-                (choice.on && choice.block)
-                    .then(|| self.data.get(feed.id).map(|d| (feed, &**d)))
-                    .flatten()
+                (choice.on && choice.block).then_some((*feed, &**d))
             }),
             &exceptions,
         );
@@ -502,6 +558,7 @@ fn download(shared: &Shared, lists: &mut Lists, feed: &'static Feed) {
 fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
     let mut lists = Lists {
         data: HashMap::new(),
+        custom: None,
     };
     lists.publish(&shared);
     loop {
@@ -541,6 +598,10 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
         }
         if shared.stop.load(Ordering::Relaxed) {
             break;
+        }
+        let force_custom = manual.contains(&CUSTOM.id);
+        if lists.refresh_custom(&shared, force_custom) {
+            republish = true;
         }
         if republish {
             lists.publish(&shared);
@@ -676,10 +737,12 @@ mod tests {
             revision: AtomicU64::new(0),
             stop: std::sync::atomic::AtomicBool::new(false),
             dir: Some(dir.clone()),
+            intel: None,
             on_change: Box::new(|| {}),
         };
         let mut lists = Lists {
             data: HashMap::new(),
+            custom: None,
         };
         lists.publish(&shared);
         let blocks = lock(&shared.blocks).clone().unwrap_or_default();
@@ -707,6 +770,40 @@ mod tests {
                 .is_some_and(|b| b.ranges.is_empty())
         );
         assert!(lock(&shared.index).is_empty());
+
+        // Your own list: read from its file, blocks first, matches names
+        // under a listed domain, and is read again when the file changes.
+        let own = dir.join("own.txt");
+        let _ = std::fs::write(&own, "203.0.113.7\n.example.net\n");
+        {
+            let mut settings = lock(&shared.settings);
+            settings.custom_path = own.display().to_string();
+            on(&mut settings, &CUSTOM);
+            let mut choice = settings.choice(&CUSTOM);
+            choice.block = true;
+            settings.set_choice(&CUSTOM, choice);
+            on(&mut settings, spamhaus);
+        }
+        lists.publish(&shared);
+        let blocks = lock(&shared.blocks).clone().unwrap_or_default();
+        assert_eq!(blocks.feeds, vec!["custom", "spamhaus-drop"]);
+        let index = lock(&shared.index).clone();
+        let hits = index.lookup(None, Some("a.b.example.net"));
+        assert_eq!(
+            hits.iter().map(|h| h.feed.id).collect::<Vec<_>>(),
+            vec!["custom"]
+        );
+        assert!(index.lookup(None, Some("example.org")).is_empty());
+        assert!(!lists.refresh_custom(&shared, false));
+        let _ = std::fs::write(&own, "198.51.100.1\n# changed\n");
+        assert!(lists.refresh_custom(&shared, true));
+        lists.publish(&shared);
+        let index = lock(&shared.index).clone();
+        assert_eq!(index.lookup("198.51.100.1".parse().ok(), None).len(), 1);
+        assert_eq!(
+            lock(&shared.status).get(CUSTOM.id).map(|s| s.entries),
+            Some(1)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

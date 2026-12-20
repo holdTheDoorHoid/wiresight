@@ -10,6 +10,7 @@
 //! - [`FeedService`]: the background thread that downloads on schedule,
 //!   keeps copies under the data folder and builds the index.
 
+pub mod custom;
 pub mod parse;
 mod service;
 
@@ -200,6 +201,9 @@ pub const FEEDS: [Feed; 5] = [
 ];
 
 pub fn feed(id: &str) -> Option<&'static Feed> {
+    if id == custom::CUSTOM.id {
+        return Some(&custom::CUSTOM);
+    }
     FEEDS.iter().find(|f| f.id == id)
 }
 
@@ -243,6 +247,9 @@ pub struct Settings {
     /// Addresses or networks never blocked or alerted on, whatever the
     /// lists say (the [`Remote::parse`] forms).
     pub exceptions: Vec<String>,
+    /// Your own list's file; its choices are under [`custom::CUSTOM`]'s ID.
+    /// Empty means the default under Documents.
+    pub custom_path: String,
 }
 
 impl Settings {
@@ -284,8 +291,19 @@ impl Settings {
         set
     }
 
+    /// Whether any downloaded list is on (your own list is not counted).
     pub fn any_on(&self) -> bool {
         FEEDS.iter().any(|f| self.choice(f).on)
+    }
+
+    /// Your own list's file.
+    pub fn custom_file(&self) -> std::path::PathBuf {
+        let typed = self.custom_path.trim().trim_matches('"');
+        if typed.is_empty() {
+            custom::default_path()
+        } else {
+            std::path::PathBuf::from(typed)
+        }
     }
 }
 
@@ -326,6 +344,30 @@ pub struct FeedStatus {
 pub struct ListData {
     pub ranges: RangeSet,
     pub domains: HashSet<String>,
+    /// Names that also cover everything under them (your own list only).
+    pub suffixes: HashSet<String>,
+}
+
+impl ListData {
+    /// Whether the clean host name `host` is on the list.
+    fn names(&self, host: &str) -> bool {
+        if self.domains.contains(host) {
+            return true;
+        }
+        if self.suffixes.is_empty() {
+            return false;
+        }
+        let mut rest = host;
+        loop {
+            if self.suffixes.contains(rest) {
+                return true;
+            }
+            match rest.split_once('.') {
+                Some((_, parent)) => rest = parent,
+                None => return false,
+            }
+        }
+    }
 }
 
 /// One list in the index.
@@ -384,10 +426,7 @@ impl ThreatIndex {
             .iter()
             .filter_map(|list| {
                 let by_ip = ip.is_some_and(|ip| list.data.ranges.contains(ip));
-                let by_name = !by_ip
-                    && host
-                        .as_deref()
-                        .is_some_and(|h| list.data.domains.contains(h));
+                let by_name = !by_ip && host.as_deref().is_some_and(|h| list.data.names(h));
                 (by_ip || by_name).then_some(Hit {
                     feed: list.feed,
                     by_name,
@@ -469,6 +508,7 @@ mod tests {
         Arc::new(ListData {
             ranges,
             domains: domains.iter().map(|d| (*d).to_owned()).collect(),
+            suffixes: HashSet::new(),
         })
     }
 
@@ -596,6 +636,7 @@ mod tests {
         let big = ListData {
             ranges: big,
             domains: HashSet::new(),
+            suffixes: HashSet::new(),
         };
         let capped = block_set([(&FEEDS[0], &*a), (&FEEDS[2], &big)], &RangeSet::new());
         assert_eq!(capped.ranges.len(), MAX_BLOCK_RANGES);

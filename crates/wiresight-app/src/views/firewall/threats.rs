@@ -2,6 +2,7 @@
 //! connections to listed addresses.
 
 use super::*;
+use wiresight_collect::firewall::feeds::custom::{self, CUSTOM};
 use wiresight_collect::firewall::feeds::{FEEDS, Feed, FeedChoice, Format, MAX_BLOCK_RANGES};
 
 /// The same address raises its alert again only after this long.
@@ -13,7 +14,10 @@ const MAX_PER_SNAPSHOT: usize = 10;
 
 /// How many lists are turned on.
 pub(super) fn lists_on(settings: &wiresight_collect::firewall::feeds::Settings) -> usize {
-    FEEDS.iter().filter(|f| settings.choice(f).on).count()
+    std::iter::once(&CUSTOM)
+        .chain(FEEDS.iter())
+        .filter(|f| settings.choice(f).on)
+        .count()
 }
 
 impl App {
@@ -131,6 +135,9 @@ impl App {
         });
         ui.add_space(8.0);
 
+        self.custom_list_card(ui, now, &mut update);
+        ui.add_space(8.0);
+
         let settings = &mut self.prefs.firewall.threat_lists;
         let status = &self.firewall_page.feed_status;
         for feed in &FEEDS {
@@ -170,9 +177,123 @@ impl App {
         }
     }
 
+    /// Your own list: a file on this PC, used like a threat list.
+    fn custom_list_card(&mut self, ui: &mut Ui, now: u64, update: &mut Option<&'static str>) {
+        let settings = &mut self.prefs.firewall.threat_lists;
+        let mut choice = settings.choice(&CUSTOM);
+        let before = choice;
+        let state = self
+            .firewall_page
+            .feed_status
+            .get(CUSTOM.id)
+            .cloned()
+            .unwrap_or_default();
+        let path = settings.custom_file();
+        let mut create = false;
+        card(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut choice.on, widgets::strong(CUSTOM.name).size(15.0));
+                ui.label(widgets::muted("a file on this PC"));
+                if choice.on {
+                    widgets::badge(ui, "On", ALLOW);
+                }
+            });
+            wrap(
+                ui,
+                "List addresses, networks, host names, countries or network owners you want \
+                 marked, alerted on or blocked, one per line. Lines starting with # are \
+                 comments. Nothing is downloaded: Wiresight reads the file, and reads it again \
+                 within a minute when it changes.",
+            );
+            wrap(
+                ui,
+                widgets::small(
+                    "Forms: 1.2.3.4, 1.2.3.0/24, 1.2.3.4-1.2.3.9, example.com, .example.com \
+                     (with everything under it), RU or country RU, continent EU, AS13335. \
+                     Countries and network owners need the address-lookup databases \
+                     (Settings › Address lookup). Host names are matched when Wiresight knows \
+                     the name a connection used.",
+                )
+                .color(FAINT),
+            );
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(widgets::muted("File"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut settings.custom_path)
+                        .hint_text(custom::default_path().display().to_string())
+                        .desired_width(420.0),
+                );
+                if !path.exists() {
+                    if ui
+                        .button("Create it")
+                        .on_hover_text("Make the file with examples to start from")
+                        .clicked()
+                    {
+                        create = true;
+                    }
+                } else if ui
+                    .add_enabled(choice.on, egui::Button::new("Read again"))
+                    .clicked()
+                {
+                    *update = Some(CUSTOM.id);
+                }
+            });
+            ui.add_enabled_ui(choice.on, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut choice.alert, "Alert me").on_hover_text(
+                        "Raise an alert when a program connects to something on your list.",
+                    );
+                    ui.checkbox(&mut choice.block, "Block").on_hover_text(
+                        "Block every listed address with the firewall, in and out. Host names \
+                         are only marked and alerted on.",
+                    );
+                });
+            });
+            if choice.on {
+                let read = state.last_ok.map_or_else(String::new, |at| {
+                    format!(", read {} ago", format::age(now.saturating_sub(at)))
+                });
+                if state.loaded {
+                    ui.label(widgets::small(format!(
+                        "{} entries, {} addresses{read}",
+                        state.entries, state.addresses
+                    )));
+                }
+                if let Some(e) = &state.error {
+                    wrap(ui, widgets::small(e.as_str()).color(theme::WARNING));
+                }
+            }
+        });
+        if choice != before {
+            settings.set_choice(&CUSTOM, choice);
+        }
+        if create {
+            let made = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| {
+                    use std::io::Write;
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .and_then(|mut f| f.write_all(custom::EXAMPLE.as_bytes()))
+                });
+            match made {
+                Ok(()) => {
+                    self.notify(format!("Created {}", path.display()));
+                    *update = Some(CUSTOM.id);
+                }
+                Err(e) => self.notify(format!("Could not create the file: {e}")),
+            }
+        }
+    }
+
     fn threat_blocking(&mut self, ui: &mut Ui) {
         let blocks = self.firewall_page.sent_blocks.clone();
-        let wants_block = FEEDS.iter().any(|f| {
+        let wants_block = std::iter::once(&CUSTOM).chain(FEEDS.iter()).any(|f| {
             let c = self.prefs.firewall.threat_lists.choice(f);
             c.on && c.block && f.can_block()
         });
