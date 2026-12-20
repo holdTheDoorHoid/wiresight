@@ -161,11 +161,15 @@ cloud service behind it.
     countries and AS numbers, with `#` comments; nothing is downloaded.
 - **Network** – the devices on your local network: address, name (from
   mDNS, UPnP, NetBIOS and reverse DNS), maker, hardware address, a guess at
-  the kind of device, and when it was first and last seen. Port scans of
+  the kind of device, and when it was first and last seen. A presence log
+  per device (kept across restarts with the device history) shows when it
+  was online over the last day or week, its recent sessions and its total
+  time online. Port scans of
   your own devices with service names and banners, an audit of the ports
   this PC leaves open with a plain-language risk note for each, and a list
   of changes such as a new device, a newly opened port, or the router's
-  hardware address changing (a sign of spoofing). Scans only reach private
+  hardware address changing (a sign of spoofing), filterable by device and
+  optionally with devices coming and going. Scans only reach private
   addresses on networks this PC is attached to.
 - **Internet** – scheduled tests of your connection: delay, jitter and loss
   to your router, your provider and public servers; the route out; which DNS
@@ -201,7 +205,8 @@ works and the app offers to restart as administrator.
   default and says in Settings what it sends and to whom:
   - VirusTotal: file hashes (SHA-256), with your own API key.
   - Address information: the DB-IP Lite databases are downloaded from
-    `download.db-ip.com` when you press Download, then used offline.
+    `download.db-ip.com` when you press Download, then used offline; an
+    optional check every 1 to 90 days fetches a newer monthly release.
     Registration lookups send an address to one of the five regional
     registries (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), after reading which
     one from `data.iana.org`.
@@ -209,7 +214,8 @@ works and the app offers to restart as administrator.
     and speed tests to `speed.cloudflare.com` or a server you choose, within
     a monthly data budget.
   - Network: active scans reach only private addresses on your own
-    networks. The optional maker list comes from `standards-oui.ieee.org`.
+    networks. The optional maker list comes from `standards-oui.ieee.org`,
+    and can be kept up to date every 1 to 365 days once downloaded.
   - Threat lists: each list you turn on is downloaded from its publisher
     and nowhere else (`www.spamhaus.org`, `feodotracker.abuse.ch`,
     `cinsscore.com`, `lists.blocklist.de`, `raw.githubusercontent.com`),

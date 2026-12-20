@@ -29,6 +29,13 @@ const MAX_ADDRESSES: usize = 16;
 /// The same warning about the same address is not repeated within this
 /// many seconds.
 const REPEAT_AFTER: u64 = 3600;
+/// Online sessions remembered per device; the oldest go first.
+const MAX_SESSIONS: usize = 2000;
+/// Stretches of time Wiresight was watching, remembered at most.
+const MAX_WATCHED: usize = 5000;
+/// Sightings this far apart (seconds) or closer belong to one session
+/// unless the store is told otherwise ([`Store::set_gap`]).
+pub const DEFAULT_GAP: u64 = 20 * 60;
 
 /// How a device was seen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -144,6 +151,88 @@ pub struct AddressSeen {
     pub last: u64,
 }
 
+/// A stretch of time: a device online without a break, or Wiresight
+/// watching the network. `end` is the last moment it was seen, so a
+/// session still open when Wiresight closed ends at the last sighting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Session {
+    /// Unix seconds.
+    pub start: u64,
+    pub end: u64,
+    /// The address the device used, when known.
+    #[serde(default)]
+    pub ip: Option<IpAddr>,
+}
+
+impl Session {
+    pub fn seconds(&self) -> u64 {
+        self.end.saturating_sub(self.start)
+    }
+
+    /// The part of the session inside `from..=to`, if any.
+    pub fn clip(&self, from: u64, to: u64) -> Option<(u64, u64)> {
+        let (a, b) = (self.start.max(from), self.end.min(to));
+        (a <= b).then_some((a, b))
+    }
+}
+
+/// Extend the last session to `now`, or start a new one after a gap
+/// longer than `gap` or when the address changed.
+fn extend_sessions(list: &mut Vec<Session>, now: u64, ip: Option<IpAddr>, gap: u64, cap: usize) {
+    if let Some(last) = list.last_mut() {
+        if now <= last.end {
+            // Already covered (or the clock went back): nothing new.
+            if last.ip.is_none() {
+                last.ip = ip;
+            }
+            return;
+        }
+        let moved = matches!((last.ip, ip), (Some(a), Some(b)) if a != b);
+        if now - last.end <= gap && !moved {
+            last.end = now;
+            if last.ip.is_none() {
+                last.ip = ip;
+            }
+            return;
+        }
+    }
+    list.push(Session {
+        start: now,
+        end: now,
+        ip,
+    });
+    if list.len() > cap {
+        let extra = list.len() - cap;
+        list.drain(..extra);
+    }
+}
+
+/// Sort sessions and join the ones that overlap.
+fn merge_sessions(list: &mut Vec<Session>) {
+    list.sort_by_key(|s| (s.start, s.end));
+    let mut out: Vec<Session> = Vec::with_capacity(list.len());
+    for s in list.drain(..) {
+        match out.last_mut() {
+            Some(last) if s.start <= last.end => {
+                last.end = last.end.max(s.end);
+                if last.ip.is_none() {
+                    last.ip = s.ip;
+                }
+            }
+            _ => out.push(s),
+        }
+    }
+    *list = out;
+}
+
+/// Seconds covered by `list` inside `from..to`.
+pub fn seconds_within(list: &[Session], from: u64, to: u64) -> u64 {
+    list.iter()
+        .filter_map(|s| s.clip(from, to))
+        .map(|(a, b)| b - a)
+        .sum()
+}
+
 /// A device on the local network.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -178,6 +267,9 @@ pub struct Device {
     pub gateway: bool,
     pub this_pc: bool,
     pub if_index: u32,
+    /// When it was online, oldest first: one entry per unbroken stretch of
+    /// sightings. Kept as long as the device history.
+    pub presence: Vec<Session>,
 }
 
 impl Device {
@@ -218,6 +310,24 @@ impl Device {
 
     pub fn last_scan(&self) -> Option<&ScanRecord> {
         self.scans.last()
+    }
+
+    /// Note that it was seen at `now`.
+    fn mark_present(&mut self, now: u64, gap: u64) {
+        extend_sessions(&mut self.presence, now, self.ip, gap, MAX_SESSIONS);
+    }
+
+    /// The session going on at `now`: the latest one, if it was seen within
+    /// `window` seconds.
+    pub fn current_session(&self, now: u64, window: u64) -> Option<&Session> {
+        self.presence
+            .last()
+            .filter(|s| now.saturating_sub(s.end) <= window)
+    }
+
+    /// Seconds online inside `from..to`.
+    pub fn online_seconds(&self, from: u64, to: u64) -> u64 {
+        seconds_within(&self.presence, from, to)
     }
 
     fn note_address(&mut self, ip: IpAddr, now: u64) {
@@ -274,6 +384,12 @@ impl Device {
             }
         }
         self.sources.extend(other.sources);
+        self.presence.extend(other.presence);
+        merge_sessions(&mut self.presence);
+        if self.presence.len() > MAX_SESSIONS {
+            let extra = self.presence.len() - MAX_SESSIONS;
+            self.presence.drain(..extra);
+        }
     }
 
     fn apply_names(&mut self, facts: &NameFacts) {
@@ -476,6 +592,13 @@ pub struct Store {
     pub baseline: bool,
     /// When each warning was last raised, so it is not repeated.
     pub raised: Vec<(String, u64)>,
+    /// When Wiresight was looking at the network (discovery rounds), so a
+    /// device's offline time can be told from time nobody was watching.
+    pub watched: Vec<Session>,
+    /// Sightings this far apart or closer count as one session. Not saved;
+    /// set from the settings.
+    #[serde(skip)]
+    pub gap: u64,
 }
 
 impl Store {
@@ -489,6 +612,15 @@ impl Store {
     pub fn save(&self, file: &Path) -> std::io::Result<()> {
         let bytes = serde_json::to_vec(self).map_err(std::io::Error::other)?;
         crate::config::write_atomic(file, &bytes)
+    }
+
+    /// Sightings `gap` seconds apart or closer count as one session.
+    pub fn set_gap(&mut self, gap: u64) {
+        self.gap = gap;
+    }
+
+    fn gap(&self) -> u64 {
+        if self.gap == 0 { DEFAULT_GAP } else { self.gap }
     }
 
     pub fn device(&self, key: &str) -> Option<&Device> {
@@ -551,6 +683,8 @@ impl Store {
         vendor: impl Fn(Mac) -> Option<String>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        let gap = self.gap();
+        extend_sessions(&mut self.watched, now, None, gap, MAX_WATCHED);
 
         // Two hardware addresses answering for one IPv4 address on one link.
         let mut answering: BTreeMap<(IpAddr, u32), BTreeSet<Mac>> = BTreeMap::new();
@@ -721,6 +855,7 @@ impl Store {
             }
             device.note_address(*ip, now);
             device.last_seen = now;
+            device.mark_present(now, gap);
             if let Some(found) = sources.get(ip) {
                 device.sources.extend(found.iter().copied());
             }
@@ -800,6 +935,7 @@ impl Store {
         complete: bool,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        let gap = self.gap();
         let index = match self.index_by_ip(ip) {
             Some(i) => i,
             None if open.is_empty() => return events,
@@ -856,6 +992,7 @@ impl Store {
         if !open_ports.is_empty() {
             device.last_seen = now;
             device.sources.insert(Source::PortScan);
+            device.mark_present(now, gap);
         }
         device.scans.push(ScanRecord {
             at: now,
@@ -916,6 +1053,10 @@ impl Store {
             self.devices
                 .retain(|d| d.last_seen >= cutoff || d.label.is_some());
             self.events.retain(|e| e.at >= cutoff);
+            for device in &mut self.devices {
+                device.presence.retain(|s| s.end >= cutoff);
+            }
+            self.watched.retain(|s| s.end >= cutoff);
         }
         self.trim();
     }
@@ -1188,6 +1329,178 @@ mod tests {
         // An unknown host with nothing open is not added.
         store.apply_scan(400, ip("192.168.1.99"), "Quick", &[22], vec![], true);
         assert!(store.device_by_ip(ip("192.168.1.99")).is_none());
+    }
+
+    fn spans(device: &Device) -> Vec<(u64, u64)> {
+        device.presence.iter().map(|s| (s.start, s.end)).collect()
+    }
+
+    #[test]
+    fn presence_sessions_open_extend_and_close() {
+        let mut store = Store::default();
+        store.set_gap(1200);
+        let phone = || seen("192.168.1.50", Some("aa:bb:cc:00:00:01"), Source::Neighbors);
+        let router = || seen("192.168.1.1", Some("00:11:22:33:44:55"), Source::Neighbors);
+        store.apply_round(1000, &round(vec![router(), phone()]), no_vendor);
+        store.apply_round(1600, &round(vec![router(), phone()]), no_vendor);
+        // The phone leaves; the router stays.
+        store.apply_round(2200, &round(vec![router()]), no_vendor);
+        store.apply_round(4000, &round(vec![router()]), no_vendor);
+        // It comes back much later: a new session.
+        store.apply_round(9000, &round(vec![router(), phone()]), no_vendor);
+        let device = store.device("mac:aa:bb:cc:00:00:01").expect("phone");
+        assert_eq!(spans(device), [(1000, 1600), (9000, 9000)]);
+        assert_eq!(device.presence[0].ip, Some(ip("192.168.1.50")));
+        assert_eq!(device.online_seconds(0, 10_000), 600);
+        // Clipped to the period asked about.
+        assert_eq!(device.online_seconds(1300, 10_000), 300);
+        assert!(device.current_session(9100, 1200).is_some());
+        assert!(device.current_session(20_000, 1200).is_none());
+        // The router was seen every round, but 2200 → 4000 is longer than
+        // the gap, so it is two sessions.
+        let router = store.device("mac:00:11:22:33:44:55").expect("router");
+        assert_eq!(spans(router), [(1000, 2200), (4000, 4000), (9000, 9000)]);
+        // Wiresight watched at each round, with the same gaps.
+        let watched: Vec<(u64, u64)> = store.watched.iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(watched, [(1000, 2200), (4000, 4000), (9000, 9000)]);
+        // A clock that went back adds nothing.
+        store.apply_round(8000, &round(vec![phone()]), no_vendor);
+        let device = store.device("mac:aa:bb:cc:00:00:01").expect("phone");
+        assert_eq!(device.presence.len(), 2);
+    }
+
+    #[test]
+    fn presence_survives_a_restart() {
+        let mut store = Store::default();
+        store.set_gap(1200);
+        let laptop = || seen("192.168.1.60", Some("aa:bb:cc:00:00:02"), Source::Arp);
+        let tv = || seen("192.168.1.61", Some("aa:bb:cc:00:00:03"), Source::Arp);
+        store.apply_round(1000, &round(vec![laptop(), tv()]), no_vendor);
+        store.apply_round(1500, &round(vec![laptop(), tv()]), no_vendor);
+        store.apply_round(2000, &round(vec![laptop()]), no_vendor);
+
+        // Wiresight closes at 2000 and its file is read back.
+        let file =
+            std::env::temp_dir().join(format!("wiresight-presence-{}.json", std::process::id()));
+        store.save(&file).expect("save");
+        let mut loaded = Store::load(&file);
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(loaded.gap, 0, "the gap is a setting, not saved");
+        loaded.set_gap(1200);
+        // Sessions open at closing end at the last sighting.
+        let tv_key = "mac:aa:bb:cc:00:00:03";
+        assert_eq!(spans(loaded.device(tv_key).expect("tv")), [(1000, 1500)]);
+
+        // A quick restart: the laptop's session carries on.
+        loaded.apply_round(2600, &round(vec![laptop()]), no_vendor);
+        let laptop_key = "mac:aa:bb:cc:00:00:02";
+        assert_eq!(
+            spans(loaded.device(laptop_key).expect("laptop")),
+            [(1000, 2600)]
+        );
+        // After a long time closed, sightings start a new session and the
+        // old one keeps its end.
+        loaded.apply_round(50_000, &round(vec![laptop(), tv()]), no_vendor);
+        assert_eq!(
+            spans(loaded.device(laptop_key).expect("laptop")),
+            [(1000, 2600), (50_000, 50_000)]
+        );
+        assert_eq!(
+            spans(loaded.device(tv_key).expect("tv")),
+            [(1000, 1500), (50_000, 50_000)]
+        );
+        // Without a gap set, the default applies.
+        let mut fresh = Store::default();
+        fresh.apply_round(100, &round(vec![tv()]), no_vendor);
+        fresh.apply_round(100 + DEFAULT_GAP, &round(vec![tv()]), no_vendor);
+        assert_eq!(fresh.devices[0].presence.len(), 1);
+        // Older files without sessions still load.
+        let old: Store =
+            serde_json::from_str(r#"{"devices":[{"key":"ip:10.0.0.1","last_seen":5}]}"#)
+                .expect("old file");
+        assert!(old.devices[0].presence.is_empty());
+        assert!(old.watched.is_empty());
+    }
+
+    #[test]
+    fn presence_splits_on_a_new_address_and_merges_records() {
+        let mut store = Store::default();
+        store.set_gap(1200);
+        let hw = Some("aa:bb:cc:00:00:04");
+        store.apply_round(
+            1000,
+            &round(vec![seen("192.168.1.70", hw, Source::Arp)]),
+            no_vendor,
+        );
+        store.apply_round(
+            1300,
+            &round(vec![seen("192.168.1.71", hw, Source::Arp)]),
+            no_vendor,
+        );
+        let device = store.device("mac:aa:bb:cc:00:00:04").expect("device");
+        assert_eq!(spans(device), [(1000, 1000), (1300, 1300)]);
+        assert_eq!(device.presence[1].ip, Some(ip("192.168.1.71")));
+
+        // An address-only record merges its sessions into the hardware one.
+        let mut store = Store::default();
+        store.set_gap(1200);
+        store.apply_round(
+            100,
+            &round(vec![seen("192.168.1.9", None, Source::Tcp)]),
+            no_vendor,
+        );
+        store.apply_round(
+            5000,
+            &round(vec![seen("192.168.1.9", hw, Source::Arp)]),
+            no_vendor,
+        );
+        assert_eq!(store.devices.len(), 1);
+        assert_eq!(spans(&store.devices[0]), [(100, 100), (5000, 5000)]);
+        let mut list = vec![
+            Session {
+                start: 50,
+                end: 80,
+                ip: None,
+            },
+            Session {
+                start: 10,
+                end: 60,
+                ip: None,
+            },
+            Session {
+                start: 90,
+                end: 95,
+                ip: None,
+            },
+        ];
+        merge_sessions(&mut list);
+        let merged: Vec<(u64, u64)> = list.iter().map(|s| (s.start, s.end)).collect();
+        assert_eq!(merged, [(10, 80), (90, 95)]);
+    }
+
+    #[test]
+    fn presence_is_pruned_with_the_history_and_capped() {
+        let day = 86_400;
+        let mut store = Store::default();
+        store.set_gap(1200);
+        let pc = || seen("192.168.1.80", Some("aa:bb:cc:00:00:05"), Source::Arp);
+        store.apply_round(day, &round(vec![pc()]), no_vendor);
+        store.apply_round(20 * day, &round(vec![pc()]), no_vendor);
+        store.apply_round(40 * day, &round(vec![pc()]), no_vendor);
+        store.prune(40 * day, 30);
+        let device = store.device("mac:aa:bb:cc:00:00:05").expect("device");
+        assert_eq!(spans(device), [(20 * day, 20 * day), (40 * day, 40 * day)]);
+        assert_eq!(store.watched.len(), 2);
+        // Zero days keeps everything.
+        store.prune(400 * day, 0);
+        assert_eq!(store.watched.len(), 2);
+
+        let mut list = Vec::new();
+        for i in 0..50u64 {
+            extend_sessions(&mut list, i * 1000, None, 10, 8);
+        }
+        assert_eq!(list.len(), 8);
+        assert_eq!(list[0].start, 42_000);
     }
 
     #[test]

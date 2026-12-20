@@ -48,8 +48,13 @@ use lru::Lru;
 pub struct Config {
     /// Use the offline databases when they are installed.
     pub use_databases: bool,
-    /// Download a newer release of installed databases once a month.
-    pub monthly_update: bool,
+    /// Check for newer releases of installed databases every
+    /// `update_days` days, and download one when it exists. Settings saved
+    /// before this had a monthly tick box, read here as the same choice.
+    #[serde(alias = "monthly_update")]
+    pub auto_update: bool,
+    /// Days between checks, 1 to 90.
+    pub update_days: u32,
     /// Allow registration (RDAP) lookups at all.
     pub rdap: bool,
     /// Look up internet addresses automatically, not only on request.
@@ -66,7 +71,8 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             use_databases: true,
-            monthly_update: false,
+            auto_update: false,
+            update_days: 30,
             rdap: true,
             rdap_auto: false,
             rdap_per_minute: 6,
@@ -82,8 +88,32 @@ impl Config {
         self.rdap_per_minute = self.rdap_per_minute.clamp(1, 60);
         self.rdap_cache_days = self.rdap_cache_days.clamp(1, 365);
         self.cache_entries = self.cache_entries.clamp(100, 50_000);
+        self.update_days = self.update_days.clamp(1, 90);
         self
     }
+
+    /// When the next automatic check is due after one at `last` (zero:
+    /// never checked). A check that failed is retried within a day.
+    pub fn next_update_check(&self, last: u64, failed: bool) -> Option<u64> {
+        if !self.auto_update {
+            return None;
+        }
+        let days = u64::from(self.update_days.clamp(1, 90));
+        let days = if failed { days.min(1) } else { days };
+        Some(last.saturating_add(days * 86_400))
+    }
+}
+
+/// The last check for newer database releases.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UpdateCheck {
+    /// Unix seconds; zero when never checked.
+    pub at: u64,
+    pub failed: bool,
+    /// What it found, in plain words.
+    pub note: String,
+    /// A check is running now.
+    pub running: bool,
 }
 
 /// Everything known locally about one address: no network needed.
@@ -177,6 +207,8 @@ pub struct Status {
     pub last_rdap_error: Option<String>,
     /// Automatic lookups wait until this Unix time after a rate limit.
     pub rdap_paused_until: Option<u64>,
+    /// The last check for newer database releases.
+    pub update_check: UpdateCheck,
 }
 
 impl Status {
@@ -433,6 +465,8 @@ struct Shared {
     download: Mutex<Option<Download>>,
     last_download: Mutex<Option<(DbKind, Option<String>)>>,
     last_update_check: Mutex<Option<Instant>>,
+    /// Copy of what the manifest says about the last release check.
+    update_check: Mutex<UpdateCheck>,
     repaint: Box<dyn Fn() + Send + Sync>,
 }
 
@@ -469,7 +503,15 @@ impl Intel {
         let config = config.repaired();
         let mut store = RdapStore::new(config.cache_entries as usize);
         let mut dbs = Databases::default();
+        let mut update_check = UpdateCheck::default();
         if let Some(dir) = &dir {
+            let manifest = geo::Manifest::load(dir);
+            update_check = UpdateCheck {
+                at: manifest.last_update_check,
+                failed: manifest.last_check_failed,
+                note: manifest.last_check_note.chars().take(300).collect(),
+                running: false,
+            };
             // Opened even when not in use, to report what is installed.
             dbs.open(dir);
             if !config.use_databases {
@@ -492,6 +534,7 @@ impl Intel {
                 download: Mutex::new(None),
                 last_download: Mutex::new(None),
                 last_update_check: Mutex::new(None),
+                update_check: Mutex::new(update_check),
                 repaint: Box::new(repaint),
             }),
         }
@@ -1002,6 +1045,7 @@ impl Intel {
             local_cached: lock(&self.shared.local).len(),
             last_rdap_error: store.last_error.clone(),
             rdap_paused_until: store.paused_until.filter(|u| *u > now()),
+            update_check: lock(&self.shared.update_check).clone(),
         }
     }
 
@@ -1120,39 +1164,137 @@ impl Intel {
         Ok(())
     }
 
-    /// With monthly updates on, download a newer release of installed
-    /// databases when the installed one is from an earlier month. Checks
-    /// at most once an hour, tries at most once a day.
+    /// With automatic updates on, check for newer releases once the chosen
+    /// number of days has passed since the last check. Looks at most once
+    /// a minute; does nothing until a database is installed.
     fn maybe_update(&self) {
-        if !lock(&self.shared.config).monthly_update {
+        let config = self.config();
+        if !config.auto_update || self.shared.dir.is_none() {
             return;
         }
-        let Some(dir) = &self.shared.dir else { return };
         {
             let mut last = lock(&self.shared.last_update_check);
-            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(3600)) {
+            if last.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
                 return;
             }
             *last = Some(Instant::now());
         }
-        let mut manifest = geo::Manifest::load(dir);
+        let check = lock(&self.shared.update_check).clone();
+        let due = config
+            .next_update_check(check.at, check.failed)
+            .is_some_and(|next| now() >= next);
+        let installed = {
+            let dbs = lock(&self.shared.dbs);
+            dbs.status.iter().any(|s| s.installed)
+        };
+        if due && installed && !check.running {
+            self.check_for_updates();
+        }
+    }
+
+    /// Look for a newer release of each installed database now, and
+    /// download it if there is one. DB-IP publishes once a month, so a file
+    /// is only fetched when a later month's release exists. Returns false
+    /// when a download or check is already running, or there is no data
+    /// folder.
+    pub fn check_for_updates(&self) -> bool {
+        let Some(dir) = self.shared.dir.clone() else {
+            return false;
+        };
+        let progress = Arc::new(geo::Progress::default());
+        {
+            let mut slot = lock(&self.shared.download);
+            let mut check = lock(&self.shared.update_check);
+            if slot.is_some() || check.running {
+                return false;
+            }
+            check.running = true;
+            *slot = Some(Download {
+                kind: DbKind::City,
+                progress: progress.clone(),
+            });
+        }
+        let me = self.clone();
+        let spawned = thread::Builder::new()
+            .name("wiresight-db-check".into())
+            .spawn(move || me.run_update_check(&dir, progress));
+        if spawned.is_err() {
+            *lock(&self.shared.download) = None;
+            lock(&self.shared.update_check).running = false;
+            return false;
+        }
+        (self.shared.repaint)();
+        true
+    }
+
+    fn run_update_check(&self, dir: &Path, progress: Arc<geo::Progress>) {
         let at = now();
-        if at.saturating_sub(manifest.last_update_check) < 86_400 {
-            return;
+        let manifest = geo::Manifest::load(dir);
+        let installed: Vec<(DbKind, String)> = DbKind::ALL
+            .into_iter()
+            .filter(|k| dir.join(k.file_name()).exists())
+            .map(|k| {
+                (
+                    k,
+                    manifest
+                        .get(k)
+                        .map(|i| i.release.clone())
+                        .unwrap_or_default(),
+                )
+            })
+            .collect();
+        let mut notes = Vec::new();
+        let mut failed = false;
+        for (kind, release) in installed {
+            if let Some(d) = lock(&self.shared.download).as_mut() {
+                d.kind = kind;
+            }
+            progress.received.store(0, Ordering::Relaxed);
+            progress.total.store(0, Ordering::Relaxed);
+            // A file without a known release counts as old.
+            let result =
+                geo::download_newer(kind, dir, at, progress.clone(), &release).and_then(|found| {
+                    match found {
+                        Some((temp, new)) => {
+                            self.install(kind, dir, &temp, &new).map(|()| Some(new))
+                        }
+                        None => Ok(None),
+                    }
+                });
+            match result {
+                Ok(Some(new)) => notes.push(format!("{}: downloaded release {new}.", kind.label())),
+                Ok(None) if release.is_empty() => {
+                    notes.push(format!("{}: no newer release found.", kind.label()));
+                }
+                Ok(None) => notes.push(format!(
+                    "{}: release {release} is the latest.",
+                    kind.label()
+                )),
+                Err(e) => {
+                    failed = true;
+                    notes.push(format!("{}: {e}", kind.label()));
+                    *lock(&self.shared.last_download) = Some((kind, Some(e)));
+                }
+            }
+            if progress.cancel.load(Ordering::Relaxed) {
+                break;
+            }
         }
-        let (y, m) = geo::year_month(at);
-        let current = format!("{y:04}-{m:02}");
-        let stale = DbKind::ALL.into_iter().find(|k| {
-            manifest
-                .get(*k)
-                .is_some_and(|i| i.release.as_str() < current.as_str())
-                && dir.join(k.file_name()).exists()
-        });
-        if let Some(kind) = stale {
-            manifest.last_update_check = at;
-            let _ = manifest.save(dir);
-            self.download(kind);
-        }
+        let note: String = notes.join(" ").chars().take(300).collect();
+        // Installing rewrote the manifest: read it again before saving.
+        let mut manifest = geo::Manifest::load(dir);
+        manifest.last_update_check = at;
+        manifest.last_check_failed = failed;
+        manifest.last_check_note = note.clone();
+        let _ = manifest.save(dir);
+        *lock(&self.shared.update_check) = UpdateCheck {
+            at,
+            failed,
+            note,
+            running: false,
+        };
+        *lock(&self.shared.download) = None;
+        (self.shared.repaint)();
     }
 }
 
@@ -1448,5 +1590,79 @@ mod tests {
         assert_eq!(c.rdap_per_minute, 1);
         assert_eq!(c.rdap_cache_days, 365);
         assert_eq!(c.cache_entries, 100);
+        assert_eq!(c.update_days, 30);
+        let c = Config {
+            update_days: 500,
+            ..Config::default()
+        }
+        .repaired();
+        assert_eq!(c.update_days, 90);
+    }
+
+    #[test]
+    fn old_monthly_setting_becomes_a_30_day_check() {
+        let on: Config = serde_json::from_str(r#"{"monthly_update":true}"#).expect("json");
+        assert!(on.auto_update);
+        assert_eq!(on.update_days, 30);
+        let off: Config = serde_json::from_str(r#"{"monthly_update":false}"#).expect("json");
+        assert!(!off.auto_update);
+        let saved = serde_json::to_string(&on).expect("json");
+        assert!(!saved.contains("monthly_update"), "{saved}");
+        assert!(saved.contains("\"auto_update\":true"), "{saved}");
+    }
+
+    #[test]
+    fn checks_fall_due_after_the_chosen_days() {
+        let day = 86_400;
+        let mut c = Config::default();
+        assert_eq!(c.next_update_check(0, false), None);
+        c.auto_update = true;
+        c.update_days = 7;
+        // Never checked: due at once.
+        assert_eq!(c.next_update_check(0, false), Some(7 * day));
+        assert_eq!(c.next_update_check(10 * day, false), Some(17 * day));
+        // A failed check is tried again the next day.
+        assert_eq!(c.next_update_check(10 * day, true), Some(11 * day));
+    }
+
+    #[test]
+    fn check_finds_the_installed_release_is_the_latest_without_asking() {
+        let dir = temp_dir("check");
+        let asn = map(&[("autonomous_system_number", Value::Uint(1))]);
+        std::fs::write(
+            dir.join(DbKind::Asn.file_name()),
+            build(&[("1.0.0.0/8", asn)], 24, "DBIP-ASN-Lite"),
+        )
+        .expect("write");
+        let (y, m) = geo::year_month(now());
+        let current = format!("{y:04}-{m:02}");
+        let mut manifest = geo::Manifest::default();
+        manifest.set(
+            DbKind::Asn,
+            Some(geo::Installed {
+                release: current.clone(),
+                downloaded_at: 1,
+            }),
+        );
+        manifest.save(&dir).expect("manifest");
+        let intel = Intel::with_dir(Some(dir.clone()), Config::default(), || {});
+        assert_eq!(intel.status().update_check.at, 0);
+        assert!(intel.check_for_updates());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while intel.status().update_check.running {
+            assert!(Instant::now() < deadline, "check did not finish");
+            thread::sleep(Duration::from_millis(20));
+        }
+        let check = intel.status().update_check;
+        assert!(check.at > 0);
+        assert!(!check.failed, "{}", check.note);
+        assert!(check.note.contains("is the latest"), "{}", check.note);
+        assert!(intel.status().download.is_none());
+        // Kept on disk for the next start.
+        let again = Intel::with_dir(Some(dir.clone()), Config::default(), || {});
+        assert_eq!(again.status().update_check.at, check.at);
+        assert_eq!(again.status().asn.release, current);
+        drop((intel, again));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
