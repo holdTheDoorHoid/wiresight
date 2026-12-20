@@ -201,6 +201,39 @@ uploaded, total), and draws the trend column as a line or as candles.
   hardware address changing (a sign of spoofing), filterable by device and
   optionally with devices coming and going. Scans only reach private
   addresses on networks this PC is attached to.
+  - *Faster, smarter scans*: many pings and connection attempts in flight
+    from a few threads, under a packets-per-second cap; the router and
+    known devices first; Windows' neighbour table used to skip dead
+    addresses; a slower second look for sleepy phones and gadgets; optional
+    quick rescans between full sweeps; and a new scan when the PC joins a
+    different network.
+  - *Listening*: between scans Wiresight listens (sending nothing) for mDNS,
+    SSDP, NetBIOS and LLMNR announcements, so new devices show up within
+    seconds. IPv6 neighbours are linked to their device, with temporary
+    addresses grouped and a hint when a device has a public IPv6 address.
+  - *Names and identity*: names from mDNS, the router's DNS, LLMNR, NetBIOS
+    and UPnP in an order you choose; Apple model codes, Google Cast,
+    printer, HomeKit, AirPlay and Spotify details from what devices
+    announce; UPnP model, firmware and (masked) serial numbers. Phones with
+    a private (randomised) hardware address are recognised when they come
+    back with a new one, and devices can be merged or split by hand.
+  - *Asking devices*: page titles, server headers, favicon fingerprints and
+    TLS certificates (with expired, weak-key and SHA-1 warnings); read-only
+    information pages of Chromecast, Roku, Sonos, Hue, Shelly, WLED, Elgato
+    and IPP printers; Windows and NAS computer names, domain and version
+    from SMB and Remote Desktop without logging in (stopping before any
+    password exchange), whether SMBv1 is on, SSH versions, and an operating
+    system guess with its reasons. SNMP is off by default because its
+    community string works like a shared password; when on, only the
+    strings you enter are sent.
+  - *Watching*: ports the router has opened to the internet through UPnP
+    (read only, with risky ones flagged and alerts for new ones); a ping
+    monitor for the router and watched devices with response-time and
+    uptime charts and down/up alerts; a "Network risks" check (Telnet,
+    SMBv1, open databases, Remote Desktop, plain-HTTP settings pages,
+    expired certificates and more) with a plain "what to do" for each,
+    which you can dismiss per device; and a Wake-on-LAN button.
+  Every one of these has its own switches in Settings › Network scan.
 - **Internet** – scheduled tests of your connection: delay, jitter and loss
   to your router, your provider and public servers; the route out; which DNS
   server answers fastest and most reliably (and whether yours invents
