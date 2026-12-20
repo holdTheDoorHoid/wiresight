@@ -115,6 +115,15 @@ pub struct UpnpInfo {
     pub device_type: Option<String>,
     /// The `SERVER` header of the answer, naming its software.
     pub server: Option<String>,
+    /// A serial number. Identifies this one device, so it is shown
+    /// masked unless the user asks.
+    pub serial_number: Option<String>,
+    /// Firmware or software version, when the description gives one
+    /// (`firmwareVersion`, `softwareVersion`, or a vendor's equivalent).
+    pub firmware: Option<String>,
+    /// The device's own web page, as it gives it. Shown as text; only
+    /// opened when it points at the device's own address.
+    pub presentation_url: Option<String>,
 }
 
 impl UpnpInfo {
@@ -176,6 +185,70 @@ pub fn parse_description(xml: &str) -> UpnpInfo {
         model_description: tag(root, "modelDescription"),
         device_type: tag(root, "deviceType"),
         server: None,
+        serial_number: tag(root, "serialNumber"),
+        firmware: [
+            "firmwareVersion",
+            "softwareVersion",
+            "swVersion",
+            "fwVersion",
+            "X_firmwareVersion",
+        ]
+        .iter()
+        .find_map(|name| tag_any_ns(root, name)),
+        presentation_url: tag(root, "presentationURL").filter(|u| {
+            let lower = u.to_ascii_lowercase();
+            lower.starts_with("http://") || lower.starts_with("https://") || u.starts_with('/')
+        }),
+    }
+}
+
+/// As [`tag`], also accepting a namespace prefix (`<dlna:softwareVersion>`),
+/// as vendors put their own fields in their own namespaces.
+fn tag_any_ns(xml: &str, name: &str) -> Option<String> {
+    if let Some(value) = tag(xml, name) {
+        return Some(value);
+    }
+    let needle = format!(":{name}>");
+    let at = xml.find(&needle)?;
+    let open = xml[..at].rfind('<')?;
+    let prefix = &xml[open + 1..at];
+    if prefix.is_empty()
+        || prefix.len() > 16
+        || !prefix
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    tag(xml, &format!("{prefix}:{name}"))
+}
+
+impl UpnpInfo {
+    /// The presentation page as a full address, only when it points at
+    /// `ip` itself over HTTP or HTTPS; otherwise `None`.
+    pub fn presentation_link(&self, ip: IpAddr) -> Option<String> {
+        let url = self.presentation_url.as_deref()?;
+        if url.starts_with('/') {
+            let host = match ip {
+                IpAddr::V4(v4) => v4.to_string(),
+                IpAddr::V6(v6) => format!("[{v6}]"),
+            };
+            return Some(format!("http://{host}{url}"));
+        }
+        let lower = url.to_ascii_lowercase();
+        let rest = lower
+            .strip_prefix("http://")
+            .or_else(|| lower.strip_prefix("https://"))?;
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') {
+            return None;
+        }
+        let host = if let Some(v6) = authority.strip_prefix('[') {
+            v6.split_once(']')?.0
+        } else {
+            authority.rsplit_once(':').map_or(authority, |(h, _)| h)
+        };
+        (host.parse::<IpAddr>().ok()? == ip).then(|| url.to_owned())
     }
 }
 
@@ -367,5 +440,62 @@ mod tests {
         assert_eq!(empty, UpnpInfo::default());
         let hostile = parse_description("<friendlyName>never closed");
         assert_eq!(hostile.friendly_name, None);
+    }
+
+    /// A router's description: serial number, firmware in a vendor
+    /// namespace, and its web page.
+    const ROUTER: &str = r#"<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0" xmlns:avm="urn:avm-de">
+  <device>
+    <deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:2</deviceType>
+    <friendlyName>FRITZ!Box 7590</friendlyName>
+    <manufacturer>AVM</manufacturer>
+    <modelName>FRITZ!Box 7590</modelName>
+    <modelNumber>avm</modelNumber>
+    <modelDescription>FRITZ!Box 7590</modelDescription>
+    <serialNumber>3C:A6:2F:00:00:01</serialNumber>
+    <avm:softwareVersion>7.57</avm:softwareVersion>
+    <presentationURL>http://192.168.178.1</presentationURL>
+    <deviceList><device><serialNumber>inner</serialNumber></device></deviceList>
+  </device>
+</root>"#;
+
+    #[test]
+    fn parses_serials_firmware_and_web_pages() {
+        let info = parse_description(ROUTER);
+        assert_eq!(info.serial_number.as_deref(), Some("3C:A6:2F:00:00:01"));
+        assert_eq!(info.firmware.as_deref(), Some("7.57"));
+        assert_eq!(info.model_description.as_deref(), Some("FRITZ!Box 7590"));
+        let router: IpAddr = "192.168.178.1".parse().expect("ip");
+        assert_eq!(
+            info.presentation_link(router).as_deref(),
+            Some("http://192.168.178.1")
+        );
+        // A page on another host is shown but never opened.
+        assert_eq!(
+            info.presentation_link("192.168.178.2".parse().expect("ip")),
+            None
+        );
+        let relative = UpnpInfo {
+            presentation_url: Some("/index.html".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            relative.presentation_link(router).as_deref(),
+            Some("http://192.168.178.1/index.html")
+        );
+        let tricky = UpnpInfo {
+            presentation_url: Some("http://192.168.178.1@evil.example/".into()),
+            ..Default::default()
+        };
+        assert_eq!(tricky.presentation_link(router), None);
+        // Other schemes are dropped while parsing.
+        let js = parse_description(
+            "<root><device><presentationURL>javascript:alert(1)</presentationURL></device></root>",
+        );
+        assert_eq!(js.presentation_url, None);
+        // Older saved descriptions without the new fields still load.
+        let old: UpnpInfo = serde_json::from_str("{\"friendly_name\":\"TV\"}").expect("json");
+        assert_eq!(old.serial_number, None);
     }
 }

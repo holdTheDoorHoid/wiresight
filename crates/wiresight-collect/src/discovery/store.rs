@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use wiresight_core::Severity;
 
 use super::banner::PortDetail;
+use super::identity::{self, Identity, NameSource, Strictness};
 use super::mdns::MdnsFacts;
 use super::net::Mac;
 use super::netbios::NodeStatus;
@@ -97,6 +98,8 @@ pub struct NameFacts {
     pub mdns: Option<MdnsFacts>,
     pub netbios: Option<NodeStatus>,
     pub ssdp: Option<SsdpFacts>,
+    /// The name it answered to over LLMNR.
+    pub llmnr: Option<String>,
 }
 
 /// Everything one discovery round found.
@@ -111,6 +114,8 @@ pub struct Round {
     /// Raise no new-device events for this round (passive sightings while
     /// such alerts are off or in their grace period).
     pub quiet: bool,
+    /// Fold new private-address devices into known ones under this rule.
+    pub merge: Option<Strictness>,
 }
 
 /// An open port on a device.
@@ -277,6 +282,8 @@ pub struct Device {
     /// When it was online, oldest first: one entry per unbroken stretch of
     /// sightings. Kept as long as the device history.
     pub presence: Vec<Session>,
+    /// More names, what it announces, and devices merged into it.
+    pub ident: Identity,
 }
 
 impl Device {
@@ -292,13 +299,7 @@ impl Device {
     /// The best name known: the user's own, then what the device calls
     /// itself.
     pub fn name(&self) -> Option<&str> {
-        self.label
-            .as_deref()
-            .or(self.upnp.as_ref().and_then(|u| u.friendly_name.as_deref()))
-            .or(self.mdns_instances.iter().next().map(String::as_str))
-            .or(self.mdns_name.as_deref())
-            .or(self.netbios_name.as_deref())
-            .or(self.dns_name.as_deref())
+        identity::best_name(self, &NameSource::DEFAULT_ORDER).map(|(_, name)| name)
     }
 
     /// Every address it has now.
@@ -362,7 +363,7 @@ impl Device {
         }
     }
 
-    fn absorb(&mut self, other: Device) {
+    pub(crate) fn absorb(&mut self, other: Device) {
         self.first_seen = self.first_seen.min(other.first_seen);
         self.last_seen = self.last_seen.max(other.last_seen);
         self.label = self.label.take().or(other.label);
@@ -391,6 +392,7 @@ impl Device {
             }
         }
         self.sources.extend(other.sources);
+        self.ident.absorb(other.ident);
         self.presence.extend(other.presence);
         merge_sessions(&mut self.presence);
         if self.presence.len() > MAX_SESSIONS {
@@ -403,6 +405,9 @@ impl Device {
         if let Some(dns) = &facts.dns {
             self.dns_name = Some(dns.clone());
         }
+        if let Some(name) = &facts.llmnr {
+            self.ident.llmnr_name = Some(name.clone());
+        }
         if let Some(mdns) = &facts.mdns {
             if let Some(host) = &mdns.hostname {
                 self.mdns_name = Some(host.clone());
@@ -414,6 +419,11 @@ impl Device {
             for (k, v) in &mdns.txt {
                 self.mdns_txt.insert(k.clone(), v.clone());
             }
+            for (service, values) in &mdns.service_txt {
+                if self.ident.txt.len() < 16 || self.ident.txt.contains_key(service) {
+                    self.ident.txt.insert(service.clone(), values.clone());
+                }
+            }
             self.sources.insert(Source::Mdns);
         }
         if let Some(nb) = &facts.netbios {
@@ -423,6 +433,7 @@ impl Device {
             if let Some(group) = nb.workgroup() {
                 self.workgroup = Some(group.to_owned());
             }
+            self.ident.netbios_names = nb.names.iter().take(32).cloned().collect();
             self.sources.insert(Source::NetBios);
         }
         if let Some(ssdp) = &facts.ssdp {
@@ -834,6 +845,12 @@ impl Store {
             if device.mac.is_none() {
                 device.mac = obs.mac;
             }
+            // A merged device answering from one of its other addresses.
+            if let Some(mac) = obs.mac
+                && device.ident.has_alias(mac)
+            {
+                device.mac = Some(mac);
+            }
             let mut moved = None;
             match ip {
                 IpAddr::V4(_) => {
@@ -892,6 +909,9 @@ impl Store {
                 );
             }
         }
+        if let Some(rule) = round.merge {
+            self.merge_private(now, rule, &mut events);
+        }
         if !self.devices.is_empty() {
             self.baseline = true;
         }
@@ -906,7 +926,11 @@ impl Store {
             return self.index_by_ip(ip);
         };
         let key = format!("mac:{mac}");
-        let by_mac = self.devices.iter().position(|d| d.key == key);
+        let by_mac = self
+            .devices
+            .iter()
+            .position(|d| d.key == key)
+            .or_else(|| self.devices.iter().position(|d| d.ident.has_alias(mac)));
         let by_ip = self
             .devices
             .iter()
@@ -1530,6 +1554,7 @@ mod tests {
                     ..Default::default()
                 }),
                 ssdp: None,
+                llmnr: None,
             },
         );
         store.apply_round(1_000_000, &r, no_vendor);
