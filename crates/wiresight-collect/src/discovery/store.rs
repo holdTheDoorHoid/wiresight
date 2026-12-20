@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use wiresight_core::Severity;
 
 use super::banner::PortDetail;
+use super::computer::ComputerDetails;
 use super::identity::{self, Identity, NameSource, Strictness};
 use super::mdns::MdnsFacts;
 use super::net::Mac;
@@ -284,6 +285,8 @@ pub struct Device {
     pub presence: Vec<Session>,
     /// More names, what it announces, and devices merged into it.
     pub ident: Identity,
+    /// What it said about itself over SMB, SSH, Remote Desktop and SNMP.
+    pub computer: ComputerDetails,
 }
 
 impl Device {
@@ -393,6 +396,7 @@ impl Device {
         }
         self.sources.extend(other.sources);
         self.ident.absorb(other.ident);
+        self.computer.absorb(other.computer);
         self.presence.extend(other.presence);
         merge_sessions(&mut self.presence);
         if self.presence.len() > MAX_SESSIONS {

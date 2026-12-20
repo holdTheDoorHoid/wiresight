@@ -15,6 +15,7 @@ pub mod announce;
 pub mod audit;
 pub mod banner;
 pub mod classify;
+pub mod computer;
 mod engine;
 pub mod identity;
 mod inflight;
@@ -23,12 +24,15 @@ pub mod lookup;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
+pub mod osguess;
 pub mod oui;
 pub mod passive;
 mod pool;
 pub mod portscan;
+pub mod protocols;
 mod schedule;
 pub mod services;
+pub mod snmp;
 pub mod ssdp;
 pub mod store;
 mod sweep;
@@ -152,6 +156,9 @@ pub struct Config {
     pub listen: ListenConfig,
     /// Device names, what devices announce, and private addresses.
     pub identity: identity::IdentityConfig,
+    /// Computer details (SMB, SSH, Remote Desktop, SNMP) and the
+    /// operating system guess.
+    pub computer: computer::ComputerConfig,
 }
 
 impl Default for Config {
@@ -188,6 +195,7 @@ impl Default for Config {
             engine: ScanEngine::default(),
             listen: ListenConfig::default(),
             identity: identity::IdentityConfig::default(),
+            computer: computer::ComputerConfig::default(),
         }
     }
 }

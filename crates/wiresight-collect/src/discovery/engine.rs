@@ -18,7 +18,10 @@ use super::schedule::{self, Cadence, NetworkWatch, Priority, RoundKind};
 use super::services::PortPreset;
 use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
-use super::{AutoMode, Config, identity, ipv6, lookup, mdns, netbios, passive, portscan, ssdp};
+use super::{
+    AutoMode, Config, computer, identity, ipv6, lookup, mdns, netbios, osguess, passive, portscan,
+    ssdp,
+};
 
 /// A network this PC is attached to, through one adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -618,6 +621,12 @@ impl Worker {
                 if device.mac.is_some_and(|m| own.contains(&m)) {
                     device.this_pc = true;
                 }
+                device.computer.os = self
+                    .config
+                    .computer
+                    .os_guess
+                    .then(|| osguess::guess(&device))
+                    .flatten();
                 DeviceView {
                     guess: classify(&device, vendor.as_deref()),
                     name: identity::best_name(&device, &order).map(|(_, n)| n.to_owned()),
@@ -1170,6 +1179,14 @@ impl Worker {
         let tuning = self.config.tuning();
         let results = portscan::scan(&allowed, &ports, &tuning, &self.shared.cancel, &job);
         let at = now();
+        let details = computer::probe(
+            &results,
+            &attached,
+            &self.config.computer,
+            at,
+            &self.shared.cancel,
+            &job,
+        );
         for host in results {
             self.store.apply_scan(
                 at,
@@ -1180,6 +1197,7 @@ impl Worker {
                 host.complete,
             );
         }
+        computer::apply(&mut self.store, &ports, details);
         self.error = None;
         self.save();
         self.end();
