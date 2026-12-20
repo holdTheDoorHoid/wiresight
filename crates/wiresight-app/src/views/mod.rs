@@ -14,5 +14,6 @@ pub mod remote;
 pub mod reports;
 pub mod settings;
 pub mod shell;
+pub mod system;
 pub mod table;
 pub mod traffic;

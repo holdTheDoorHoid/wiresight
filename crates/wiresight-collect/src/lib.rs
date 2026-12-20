@@ -16,6 +16,7 @@ pub mod intel;
 pub mod monitors;
 pub mod quality;
 pub mod reports;
+mod resources;
 pub mod usage;
 pub mod virustotal;
 

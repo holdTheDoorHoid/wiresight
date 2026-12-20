@@ -8,7 +8,8 @@ use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Ui};
 use egui_extras::TableBuilder;
 use wiresight_core::vt::permalink;
 use wiresight_core::{
-    AddrScope, ProcessEntry, SignatureStatus, Snapshot, TcpState, Traffic, VtLookup, VtState,
+    AddrScope, ProcessEntry, ProcessGpu, Reading, SignatureStatus, Snapshot, TcpState, Traffic,
+    VtLookup, VtState,
 };
 
 use crate::app::App;
@@ -61,10 +62,12 @@ pub(crate) struct Row<'a> {
     pub connections: usize,
     /// Ports open for incoming connections.
     pub listening: usize,
+    /// Graphics use, when the process has any.
+    pub gpu: Option<&'a ProcessGpu>,
 }
 
 impl<'a> Row<'a> {
-    pub fn new(process: &'a ProcessEntry, snapshot: &Snapshot) -> Self {
+    pub fn new(process: &'a ProcessEntry, snapshot: &'a Snapshot) -> Self {
         let mut connections = 0;
         let mut listening = 0;
         for &i in &process.sockets {
@@ -80,7 +83,16 @@ impl<'a> Row<'a> {
             process,
             connections,
             listening,
+            gpu: snapshot.resources.gpu_of(process.info.pid),
         }
+    }
+
+    fn gpu_percent(&self) -> f32 {
+        self.gpu.map_or(0.0, |g| g.percent)
+    }
+
+    fn gpu_memory(&self) -> u64 {
+        self.gpu.and_then(|g| g.dedicated_bytes).unwrap_or(0)
     }
 
     fn traffic(&self) -> Traffic {
@@ -141,6 +153,8 @@ fn compare(a: &Row, b: &Row, col: ProcCol) -> Ordering {
         ProcCol::Handles => x.handles.cmp(&y.handles),
         ProcCol::DiskRead => x.io_read_per_sec.total_cmp(&y.io_read_per_sec),
         ProcCol::DiskWrite => x.io_write_per_sec.total_cmp(&y.io_write_per_sec),
+        ProcCol::Gpu => a.gpu_percent().total_cmp(&b.gpu_percent()),
+        ProcCol::GpuMemory => a.gpu_memory().cmp(&b.gpu_memory()),
         ProcCol::NetDown => a
             .traffic()
             .down_per_sec
@@ -176,6 +190,32 @@ fn services_text(process: &ProcessEntry) -> String {
         .map(|s| s.name.as_str())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The detail panel's graphics line, and a note on hover when it is
+/// missing.
+fn gpu_line(snapshot: &Snapshot, pid: u32) -> (RichText, Option<String>) {
+    match &snapshot.resources.gpu {
+        Reading::Ready(_) => match snapshot.resources.gpu_of(pid) {
+            Some(g) => {
+                let mut text = if g.percent >= 0.05 {
+                    format!("{:.1} % ({})", g.percent, g.engine)
+                } else {
+                    "Idle".to_owned()
+                };
+                if let Some(bytes) = g.dedicated_bytes.filter(|b| *b > 0) {
+                    text.push_str(&format!(", {} dedicated memory", format::bytes(bytes)));
+                }
+                (RichText::new(text), None)
+            }
+            None => (RichText::new("Not used"), None),
+        },
+        Reading::Waiting => (RichText::new("Measuring…").color(FAINT), None),
+        Reading::Unavailable(why) => (
+            RichText::new("Not available").color(FAINT),
+            Some(why.clone()),
+        ),
+    }
 }
 
 fn count_text(n: usize) -> RichText {
@@ -223,6 +263,19 @@ fn cell_text(row: &Row, col: ProcCol, now: u64, measuring: bool) -> RichText {
         ProcCol::Handles => RichText::new(info.handles.to_string()),
         ProcCol::DiskRead => widgets::rate_text(info.io_read_per_sec),
         ProcCol::DiskWrite => widgets::rate_text(info.io_write_per_sec),
+        ProcCol::Gpu => {
+            let gpu = row.gpu_percent();
+            if gpu < 0.05 {
+                unmeasured()
+            } else {
+                RichText::new(format!("{gpu:.1}")).color(if gpu >= 25.0 {
+                    theme::WARNING
+                } else {
+                    theme::TEXT
+                })
+            }
+        }
+        ProcCol::GpuMemory => widgets::bytes_text(row.gpu_memory()),
         ProcCol::NetDown if measuring => {
             widgets::rate_text(traffic.down_per_sec).color(theme::DOWN)
         }
@@ -344,6 +397,10 @@ pub(crate) fn process_menu(
 
 impl App {
     pub(crate) fn processes(&mut self, ui: &mut Ui) {
+        if crate::views::system::tab(ui.ctx()) == crate::views::system::Tab::System {
+            self.system(ui);
+            return;
+        }
         let snapshot = self.snapshot.clone();
         let needle = self.search.trim().to_lowercase();
         let measuring = snapshot.traffic_source.is_measuring();
@@ -372,6 +429,8 @@ impl App {
         let mut columns = self.prefs.process_columns.clone();
         let mut restart = false;
         ui.horizontal(|ui| {
+            crate::views::system::tabs(ui);
+            ui.add_space(10.0);
             widgets::column_menu(
                 ui,
                 &mut columns,
@@ -656,6 +715,13 @@ impl App {
                                 format::rate(info.io_write_per_sec)
                             ),
                         );
+                        ui.label(widgets::muted("GPU"));
+                        let (text, tip) = gpu_line(&snapshot, info.pid);
+                        let label = ui.label(text);
+                        if let Some(tip) = tip {
+                            label.on_hover_text(tip);
+                        }
+                        ui.end_row();
                         line(
                             ui,
                             "Threads",

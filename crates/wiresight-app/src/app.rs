@@ -108,12 +108,13 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 17] = [
+const TOUR: [(&str, View, Option<Section>); 18] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
     ("connections", View::Connections, None),
     ("processes", View::Processes, None),
+    ("processes-system", View::Processes, None),
     ("firewall", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
@@ -425,6 +426,7 @@ impl App {
                     flagged.or(busiest).map(|p| p.info.pid)
                 })
                 .flatten();
+            crate::views::system::tour_step(ctx, name, &mut self.selected);
             tour.shown = true;
             tour.next_at = now + 1.5;
             return;
