@@ -292,12 +292,26 @@ enum Confirm {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Rules,
+    /// Blocked connections, temporary rules and learned rules.
     Blocked,
+    /// Threat lists and auto-block decisions.
+    ThreatLists,
+    Ranking,
+}
+
+/// The small switch inside the Blocked tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockedPart {
+    Now,
     Temporary,
     Learned,
-    ThreatLists,
+}
+
+/// The small switch inside the Threat lists tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreatPart {
+    Lists,
     Decisions,
-    Ranking,
 }
 
 /// "Which rule decides?" tool.
@@ -395,6 +409,8 @@ pub(crate) struct Page {
     start_error: Option<String>,
     sent_config: Option<Config>,
     tab: Tab,
+    blocked_part: BlockedPart,
+    threat_part: ThreatPart,
     search: String,
     sort: (RuleCol, bool),
     form: Option<Form>,
@@ -481,6 +497,8 @@ impl Page {
             start_error,
             sent_config: Some(prefs.firewall.clone()),
             tab: Tab::Rules,
+            blocked_part: BlockedPart::Now,
+            threat_part: ThreatPart::Lists,
             search: String::new(),
             sort: (RuleCol::Rank, false),
             form: None,
@@ -520,8 +538,14 @@ impl Page {
     /// The screenshot tour: show the tab a step is named after.
     pub(crate) fn tour_step(&mut self, name: &str) {
         self.tab = match name {
-            "firewall-threats" => Tab::ThreatLists,
-            "firewall-decisions" => Tab::Decisions,
+            "firewall-threats" => {
+                self.threat_part = ThreatPart::Lists;
+                Tab::ThreatLists
+            }
+            "firewall-decisions" => {
+                self.threat_part = ThreatPart::Decisions;
+                Tab::ThreatLists
+            }
             _ => Tab::Rules,
         };
     }
@@ -1561,38 +1585,76 @@ impl App {
                         Tab::Blocked,
                         format!("Blocked ({})", page.blocked.len()),
                     );
-                    ui.selectable_value(
-                        &mut page.tab,
-                        Tab::Temporary,
-                        format!("Temporary ({temporary})"),
-                    );
-                    ui.selectable_value(
-                        &mut page.tab,
-                        Tab::Learned,
-                        format!("Learned & profiles ({learned})"),
-                    );
-                    ui.selectable_value(
-                        &mut page.tab,
-                        Tab::ThreatLists,
-                        format!("Threat lists ({lists_on} on)"),
-                    );
-                    ui.selectable_value(
-                        &mut page.tab,
-                        Tab::Decisions,
-                        format!("Decisions ({decisions})"),
-                    )
-                    .on_hover_text("Auto-block and the CrowdSec engine link");
+                    // Active decisions are worth seeing from the tab bar.
+                    let threats = if decisions > 0 {
+                        format!("Threat lists ({lists_on} on, {decisions} decisions)")
+                    } else {
+                        format!("Threat lists ({lists_on} on)")
+                    };
+                    ui.selectable_value(&mut page.tab, Tab::ThreatLists, threats)
+                        .on_hover_text("Threat lists, auto-block and the CrowdSec engine link");
                     ui.selectable_value(&mut page.tab, Tab::Ranking, "How rules are ranked");
                 });
                 ui.add_space(8.0);
-                match self.firewall_page.tab {
-                    Tab::Rules => self.firewall_rules(ui),
-                    Tab::Blocked => self.firewall_blocked(ui),
-                    Tab::Temporary => self.firewall_temporary(ui),
-                    Tab::Learned => self.firewall_learned(ui),
-                    Tab::ThreatLists => self.firewall_threats(ui),
-                    Tab::Decisions => self.firewall_decisions(ui),
-                    Tab::Ranking => self.firewall_ranking(ui),
+                // A small switch inside the merged tabs; each part is a long
+                // list of its own, so they are shown one at a time.
+                match page.tab {
+                    Tab::Blocked => {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut page.blocked_part,
+                                BlockedPart::Now,
+                                format!("Blocked now ({})", page.blocked.len()),
+                            )
+                            .on_hover_text("Connections the firewall stopped");
+                            ui.label(widgets::muted("·"));
+                            ui.selectable_value(
+                                &mut page.blocked_part,
+                                BlockedPart::Temporary,
+                                format!("Temporary ({temporary})"),
+                            )
+                            .on_hover_text("Rules that end by themselves");
+                            ui.label(widgets::muted("·"));
+                            ui.selectable_value(
+                                &mut page.blocked_part,
+                                BlockedPart::Learned,
+                                format!("Learned & profiles ({learned})"),
+                            )
+                            .on_hover_text(
+                                "Rules from learning mode and profiles, and profiles to add",
+                            );
+                        });
+                        ui.add_space(8.0);
+                    }
+                    Tab::ThreatLists => {
+                        ui.horizontal(|ui| {
+                            ui.selectable_value(
+                                &mut page.threat_part,
+                                ThreatPart::Lists,
+                                format!("Lists ({lists_on} on)"),
+                            )
+                            .on_hover_text("Lists of known bad addresses");
+                            ui.label(widgets::muted("·"));
+                            ui.selectable_value(
+                                &mut page.threat_part,
+                                ThreatPart::Decisions,
+                                format!("Auto-block decisions ({decisions})"),
+                            )
+                            .on_hover_text("Auto-block and the CrowdSec engine link");
+                        });
+                        ui.add_space(8.0);
+                    }
+                    Tab::Rules | Tab::Ranking => {}
+                }
+                let page = &self.firewall_page;
+                match (page.tab, page.blocked_part, page.threat_part) {
+                    (Tab::Rules, _, _) => self.firewall_rules(ui),
+                    (Tab::Blocked, BlockedPart::Now, _) => self.firewall_blocked(ui),
+                    (Tab::Blocked, BlockedPart::Temporary, _) => self.firewall_temporary(ui),
+                    (Tab::Blocked, BlockedPart::Learned, _) => self.firewall_learned(ui),
+                    (Tab::ThreatLists, _, ThreatPart::Lists) => self.firewall_threats(ui),
+                    (Tab::ThreatLists, _, ThreatPart::Decisions) => self.firewall_decisions(ui),
+                    (Tab::Ranking, _, _) => self.firewall_ranking(ui),
                 }
             });
     }
