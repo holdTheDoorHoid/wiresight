@@ -19,6 +19,7 @@
 //! - [`tamper`]: noticing changes to the hosts file and the rules file.
 
 pub mod ask;
+pub mod cleanup;
 mod engine;
 pub mod feeds;
 pub mod learn;
@@ -120,6 +121,11 @@ pub struct Config {
     pub ask_timeout_secs: u32,
     /// Screen corner for the questions.
     pub ask_corner: crate::alerting::Corner,
+    /// Remove rules for programs whose file is gone.
+    pub cleanup_missing: bool,
+    /// Remove rules for programs not seen for `cleanup_days` days.
+    pub cleanup_unseen: bool,
+    pub cleanup_days: u32,
 }
 
 impl Default for Config {
@@ -140,6 +146,9 @@ impl Default for Config {
             learn_then_lockdown: true,
             ask_timeout_secs: 60,
             ask_corner: crate::alerting::Corner::TopRight,
+            cleanup_missing: true,
+            cleanup_unseen: false,
+            cleanup_days: 30,
         }
     }
 }

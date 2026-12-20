@@ -5,6 +5,7 @@
 //! threat lists in `firewall/threats.rs`.
 
 mod ask;
+mod cleanup;
 mod learning;
 mod networks;
 mod program;
@@ -946,6 +947,17 @@ fn event_text(event: &Event) -> String {
             name,
             network: None,
         } => format!("Unknown network: firewall profile {name} is now in force"),
+        Event::CleanedUp(1) => {
+            "Cleanup removed a firewall rule for a program that is gone or unused. See \
+             Settings › \
+             Firewall."
+                .to_owned()
+        }
+        Event::CleanedUp(n) => format!(
+            "Cleanup removed {n} firewall rules for programs that are gone or unused. See \
+             Settings › \
+             Firewall."
+        ),
     }
 }
 
@@ -1144,6 +1156,15 @@ impl App {
         // Learning and threat-list alerts look at each new snapshot once.
         if self.snapshot.taken_at != self.firewall_page.seen_snapshot && !self.touring() {
             self.firewall_page.seen_snapshot = self.snapshot.taken_at;
+            if let Some(fw) = &self.firewall_page.firewall {
+                fw.note_seen(
+                    self.snapshot
+                        .processes
+                        .iter()
+                        .filter(|p| !p.sockets.is_empty())
+                        .filter_map(|p| p.info.exe.as_deref()),
+                );
+            }
             self.firewall_learn();
             self.threat_alerts();
         }
@@ -2665,6 +2686,7 @@ impl App {
              changes it. Wiresight only reads it, once a minute; it never changes it.",
         );
         self.firewall_ask_settings(ui);
+        self.firewall_cleanup_settings(ui);
         ui.add_space(10.0);
         ui.label(widgets::strong("Emergency stop"));
         if ui

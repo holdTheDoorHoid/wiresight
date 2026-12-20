@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use wiresight_win::wfp::{DeviceMap, DropEvent, Engine, FilterSpec, InstalledFilter, Layer};
 
 use super::Config;
+use super::cleanup;
 use super::log::{BlockLog, Blocked};
 use super::netprofile::{self, NetworkId};
 use super::places::{self, Expansions};
@@ -38,6 +39,8 @@ const QUEUE: usize = 4096;
 const MAX_EVENTS: usize = 50;
 /// How often the network this PC is on is looked at, for profiles.
 const NETWORK_EVERY: Duration = Duration::from_secs(15);
+/// How often automatic cleanup looks at the rules.
+const CLEANUP_EVERY: Duration = Duration::from_secs(15 * 60);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -124,6 +127,8 @@ pub enum Event {
         name: String,
         network: Option<String>,
     },
+    /// Automatic cleanup removed this many rules.
+    CleanedUp(usize),
 }
 
 enum Msg {
@@ -165,6 +170,10 @@ struct Shared {
     expansions: Mutex<Option<Arc<Expansions>>>,
     /// Wakes the thread that works them out.
     places_wake: Mutex<Option<SyncSender<()>>>,
+    /// Automatic cleanup: programs seen, programs missing, removals.
+    memory: Mutex<cleanup::Memory>,
+    memory_dirty: AtomicBool,
+    memory_path: Option<PathBuf>,
 }
 
 impl Shared {
@@ -237,6 +246,85 @@ impl Shared {
     /// The filters Windows should have now.
     fn plan(&self) -> Vec<Planned> {
         self.with_inputs(plan::plan)
+    }
+
+    fn save_memory(&self) {
+        if !self.memory_dirty.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let Some(path) = &self.memory_path else {
+            return;
+        };
+        if let Ok(json) = serde_json::to_vec(&*lock(&self.memory)) {
+            let _ = crate::config::write_atomic(path, &json);
+        }
+    }
+
+    /// Remove rules automatic cleanup picks now. Returns how many.
+    fn clean_up(&self) -> usize {
+        let config = lock(&self.config).clone();
+        let settings = cleanup::Settings {
+            missing: config.cleanup_missing,
+            unseen_days: config.cleanup_unseen.then_some(config.cleanup_days),
+        };
+        if !settings.missing && settings.unseen_days.is_none() {
+            return 0;
+        }
+        let rules = lock(&self.file).rules.clone();
+        let now = unix_now();
+        let chosen = {
+            let mut memory = lock(&self.memory);
+            let before = memory.missing.clone();
+            let chosen = cleanup::select(
+                &rules,
+                settings,
+                &mut memory,
+                now,
+                &self.windows_dir,
+                cleanup::presence,
+            );
+            if memory.missing != before {
+                self.memory_dirty.store(true, Ordering::Relaxed);
+            }
+            chosen
+        };
+        if chosen.is_empty() {
+            return 0;
+        }
+        let mut removed = Vec::new();
+        {
+            let mut file = lock(&self.file);
+            for (id, reason) in &chosen {
+                if let Some(rule) = file.rule(*id).cloned()
+                    && file.remove(*id)
+                {
+                    removed.push(cleanup::Removal {
+                        at: now,
+                        rule,
+                        reason: *reason,
+                    });
+                }
+            }
+        }
+        let count = removed.len();
+        {
+            let mut log = lock(&self.log);
+            for r in &removed {
+                log.forget_cause(Cause::Rule(r.rule.id));
+            }
+        }
+        let mut memory = lock(&self.memory);
+        for r in removed {
+            memory.record(r);
+        }
+        drop(memory);
+        self.memory_dirty.store(true, Ordering::Relaxed);
+        if count > 0 {
+            self.save_rules();
+            self.revision.fetch_add(1, Ordering::Relaxed);
+            self.push_event(Event::CleanedUp(count));
+        }
+        count
     }
 
     fn wake_places(&self) {
@@ -320,6 +408,15 @@ impl Firewall {
             .map(BlockLog::repaired)
             .unwrap_or_default();
         log.prune(now, config.log_secs());
+        let memory_path = data_dir().map(|d| d.join("firewall-seen.json"));
+        let mut memory: cleanup::Memory = memory_path
+            .as_ref()
+            .and_then(|p| std::fs::read(p).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        if memory.since == 0 {
+            memory.since = now;
+        }
 
         let windows_dir =
             PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into()));
@@ -344,6 +441,9 @@ impl Firewall {
             network_recheck: AtomicBool::new(false),
             expansions: Mutex::new(None),
             places_wake: Mutex::new(None),
+            memory: Mutex::new(memory),
+            memory_dirty: AtomicBool::new(true),
+            memory_path,
         });
         if file_changed && !hold {
             shared.save_rules();
@@ -368,6 +468,32 @@ impl Firewall {
             .name("wiresight-firewall-places".into())
             .spawn(move || run_places(places_shared, places_rx, places_tx))?;
         Ok(Firewall { shared, tx })
+    }
+
+    /// Note programs seen using the network (from a snapshot), for
+    /// automatic cleanup.
+    pub fn note_seen<'a>(&self, programs: impl IntoIterator<Item = &'a Path>) {
+        let now = unix_now();
+        let mut memory = lock(&self.shared.memory);
+        for program in programs {
+            memory.saw(program, now);
+        }
+        self.shared.memory_dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Rules automatic cleanup removed, newest last.
+    pub fn cleanups(&self) -> Vec<super::cleanup::Removal> {
+        lock(&self.shared.memory).log.iter().cloned().collect()
+    }
+
+    /// Run automatic cleanup now (it also runs every 15 minutes). Returns
+    /// how many rules were removed.
+    pub fn clean_up_now(&self) -> usize {
+        let n = self.shared.clean_up();
+        if n > 0 {
+            self.send(Msg::Changed);
+        }
+        n
     }
 
     /// Have countries, host names and the like worked out again now.
@@ -866,6 +992,10 @@ fn record(shared: &Shared, state: &mut SyncState, event: DropEvent) -> bool {
         count: 1,
         cause,
     };
+    if let Some(program) = &entry.program {
+        lock(&shared.memory).saw(program, event.time);
+        shared.memory_dirty.store(true, Ordering::Relaxed);
+    }
     let recorded = lock(&shared.log).record(entry.clone());
     let asking = match cause {
         Cause::Ask => true,
@@ -967,6 +1097,11 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
     let mut last_guard = Instant::now();
     let mut networks_seen: Option<Vec<NetworkId>> = None;
     let mut last_network = Instant::now();
+    // The first cleanup runs a minute after start, when snapshots have
+    // been seen.
+    let mut last_cleanup = Instant::now()
+        .checked_sub(CLEANUP_EVERY - Duration::from_secs(60))
+        .unwrap_or_else(Instant::now);
     if check_network(&shared, &mut networks_seen) {
         shared.save_rules();
         if let Some(engine) = &engine
@@ -1047,6 +1182,13 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             shared.push_event(Event::Expired(expired));
             changed = true;
         }
+        if last_cleanup.elapsed() >= CLEANUP_EVERY {
+            last_cleanup = Instant::now();
+            if shared.clean_up() > 0 {
+                changed = true;
+            }
+            shared.save_memory();
+        }
         if network_now {
             last_network = Instant::now();
             changed |= check_network(&shared, &mut networks_seen);
@@ -1095,11 +1237,13 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             let keep = lock(&shared.config).log_secs();
             lock(&shared.log).prune(unix_now(), keep);
             shared.save_log();
+            shared.save_memory();
             log_dirty = false;
             log_saved = Instant::now();
         }
     }
     shared.save_log();
+    shared.save_memory();
     // Dropping the engine closes the dynamic session: Windows removes the
     // "until Wiresight closes" filters.
     drop(engine);
@@ -1286,6 +1430,9 @@ mod tests {
             network_recheck: AtomicBool::new(false),
             expansions: Mutex::new(None),
             places_wake: Mutex::new(None),
+            memory: Mutex::new(cleanup::Memory::default()),
+            memory_dirty: AtomicBool::new(false),
+            memory_path: None,
         }
     }
 
@@ -1312,6 +1459,9 @@ mod tests {
             network_recheck: AtomicBool::new(false),
             expansions: Mutex::new(None),
             places_wake: Mutex::new(None),
+            memory: Mutex::new(cleanup::Memory::default()),
+            memory_dirty: AtomicBool::new(false),
+            memory_path: None,
         };
         for i in 0..(MAX_EVENTS + 10) {
             shared.push_event(Event::Expired(i));
