@@ -143,6 +143,7 @@ pub mod icon {
     pub const FIREWALL: &str = "\u{EA18}";
     pub const NETWORK: &str = "\u{E968}";
     pub const INTERNET: &str = "\u{EC4A}";
+    pub const REPORTS: &str = "\u{E9F9}";
     pub const SORT_ASCENDING: &str = "\u{E96D}";
     pub const SORT_DESCENDING: &str = "\u{E96E}";
     pub const PAUSE: &str = "\u{E769}";

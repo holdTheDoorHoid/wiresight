@@ -14,6 +14,7 @@ use crate::app::App;
 use crate::columns::{ConnCol, TableColumn};
 use crate::format;
 use crate::theme::{self, FAINT, MUTED};
+use crate::views::history::ConnTab;
 use crate::views::processes::{RowAction, process_menu};
 use crate::views::remote::{self, Brief};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
@@ -271,6 +272,31 @@ fn plain(row: &Row, col: ConnCol, now: u64) -> String {
 
 impl App {
     pub(crate) fn connections(&mut self, ui: &mut Ui) {
+        if self.history_page.tab == ConnTab::History {
+            self.header(
+                ui,
+                "Connections",
+                "Every connection seen, kept on this PC to search later",
+                false,
+            );
+            self.connection_tabs(ui);
+            self.connection_history(ui);
+            return;
+        }
+        self.live_connections(ui);
+    }
+
+    /// Live and History tabs.
+    fn connection_tabs(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            let tab = &mut self.history_page.tab;
+            ui.selectable_value(tab, ConnTab::Live, "Live");
+            ui.selectable_value(tab, ConnTab::History, "History");
+        });
+        ui.add_space(6.0);
+    }
+
+    fn live_connections(&mut self, ui: &mut Ui) {
         let snapshot = self.snapshot.clone();
         let needle = self.search.trim().to_lowercase();
         let now = App::wall_clock();
@@ -300,6 +326,7 @@ impl App {
             &format!("{} of {} sockets shown", rows.len(), snapshot.sockets.len()),
             true,
         );
+        self.connection_tabs(ui);
         let mut columns = self.prefs.connection_columns.clone();
         let mut restart = false;
         ui.horizontal(|ui| {

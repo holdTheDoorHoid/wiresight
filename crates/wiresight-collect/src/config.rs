@@ -145,6 +145,8 @@ pub struct Config {
     /// Programs (file names such as `firefox.exe`, or full paths) whose
     /// activity is never recorded in any history.
     pub incognito_programs: Vec<String>,
+    /// Connection history: how long it is kept and how big it may grow.
+    pub connection_history: crate::history::Settings,
 }
 
 impl Config {
@@ -176,6 +178,7 @@ impl Default for Config {
             count_loopback: false,
             incognito: false,
             incognito_programs: Vec::new(),
+            connection_history: crate::history::Settings::default(),
         }
     }
 }

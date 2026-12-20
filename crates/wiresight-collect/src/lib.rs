@@ -9,19 +9,22 @@ pub mod config;
 pub mod discovery;
 pub mod firewall;
 mod hash;
+pub mod history;
 mod hosts;
 mod images;
 pub mod intel;
 pub mod monitors;
 pub mod quality;
+pub mod reports;
 pub mod usage;
 pub mod virustotal;
 
 pub use collector::{Handle, restart_elevated, spawn};
 pub use config::{Config, HostNames, SkipSigned, VtAuto, VtScope, data_dir};
 pub use hash::sha256_file;
+pub use history::History;
 pub use images::VtStatus;
-pub use usage::{Pattern, UsageRow};
+pub use usage::{Breakdown, BreakdownRow, Pattern, ReachFilter, UsageRow};
 /// Call once at start-up, before any window opens, so host names can be
 /// read from the DNS cache.
 pub use wiresight_win::init_com_security;

@@ -33,11 +33,12 @@ pub enum View {
     Firewall,
     Network,
     Internet,
+    Reports,
     Settings,
 }
 
 impl View {
-    const ALL: [View; 9] = [
+    const ALL: [View; 10] = [
         View::Overview,
         View::Alerts,
         View::Traffic,
@@ -46,6 +47,7 @@ impl View {
         View::Firewall,
         View::Network,
         View::Internet,
+        View::Reports,
         View::Settings,
     ];
 
@@ -59,6 +61,7 @@ impl View {
             View::Firewall => "Firewall",
             View::Network => "Network",
             View::Internet => "Internet",
+            View::Reports => "Reports",
             View::Settings => "Settings",
         }
     }
@@ -73,6 +76,7 @@ impl View {
             View::Firewall => icon::FIREWALL,
             View::Network => icon::NETWORK,
             View::Internet => icon::INTERNET,
+            View::Reports => icon::REPORTS,
             View::Settings => icon::SETTINGS,
         }
     }
@@ -104,7 +108,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 16] = [
+const TOUR: [(&str, View, Option<Section>); 17] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -113,6 +117,7 @@ const TOUR: [(&str, View, Option<Section>); 16] = [
     ("firewall", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("reports", View::Reports, None),
     ("settings-general", View::Settings, Some(Section::General)),
     ("settings", View::Settings, Some(Section::Display)),
     ("settings-dataplan", View::Settings, Some(Section::DataPlan)),
@@ -157,6 +162,9 @@ pub struct App {
     pub(crate) alert_state: crate::views::alerts::AlertState,
     /// Tray icon, mini viewer, data plan and other things around the window.
     pub(crate) shell: crate::views::shell::Shell,
+    pub(crate) history_page: crate::views::history::Page,
+    pub(crate) usage_page: crate::views::traffic::UsagePage,
+    pub(crate) reports_page: crate::views::reports::Page,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -187,6 +195,9 @@ impl App {
             remote_page: crate::views::remote::Page::new(ctx, &prefs),
             alert_state: crate::views::alerts::AlertState::new(),
             shell: crate::views::shell::Shell::new(start_hidden),
+            history_page: Default::default(),
+            usage_page: Default::default(),
+            reports_page: Default::default(),
             collector,
             snapshot,
             view: View::Overview,
@@ -746,7 +757,11 @@ impl eframe::App for App {
             )
             .show(ui, |ui| self.nav(ui));
 
-        let detail_views = matches!(self.view, View::Processes | View::Connections);
+        let detail_views = match self.view {
+            View::Processes => true,
+            View::Connections => self.history_page.tab != crate::views::history::ConnTab::History,
+            _ => false,
+        };
         if let Some(pid) = self.selected.filter(|_| detail_views) {
             egui::Panel::right("detail")
                 .exact_size(384.0)
@@ -768,6 +783,7 @@ impl eframe::App for App {
                 View::Firewall => self.firewall(ui),
                 View::Network => self.network(ui),
                 View::Internet => self.internet(ui),
+                View::Reports => self.reports(ui),
                 View::Processes => self.processes(ui),
                 View::Connections => self.connections(ui),
                 View::Alerts => self.alerts(ui),

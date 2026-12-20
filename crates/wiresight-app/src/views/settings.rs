@@ -404,6 +404,7 @@ impl App {
             self.notify("Usage history cleared");
         }
 
+        self.connection_history_settings(ui);
         sub(ui, "Host names");
         ui.label(widgets::small(
             "Names shown for remote addresses in Connections and Traffic.",

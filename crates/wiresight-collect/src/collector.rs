@@ -24,6 +24,9 @@ use crate::config::{Config, SkipSigned, VtScope, data_dir};
 use crate::hosts::Hosts;
 use crate::images::{ImageStore, VtStatus};
 use crate::usage::{Delta, UsageHistory, UsageRow};
+// Connection history and usage breakdowns.
+use crate::history::{ConnHistory, History, Reach, Sighting};
+use crate::usage::EndpointDelta;
 
 /// After background work finishes, wait this long before rebuilding so a
 /// burst of results (for example at start-up) produces one snapshot, not many.
@@ -61,7 +64,9 @@ struct Shared {
     stop: AtomicBool,
     interval_ms: AtomicU64,
     config: Mutex<Config>,
-    usage: Mutex<UsageHistory>,
+    usage: Arc<Mutex<UsageHistory>>,
+    /// Every connection seen, for the connection history.
+    connections: Arc<Mutex<ConnHistory>>,
     /// Held here rather than in the collector thread so dropping the handle
     /// stops the trace session even if that thread is mid-snapshot.
     trace: Mutex<Option<NetTrace>>,
@@ -118,6 +123,7 @@ impl Handle {
     pub fn set_config(&self, config: Config) {
         self.images.set_policy(config.virustotal.clone());
         lock(&self.shared.usage).set_retention(config.history_days);
+        lock(&self.shared.connections).set_settings(config.connection_history.clone());
         *lock(&self.shared.config) = config;
         let _ = self.wake.send(());
     }
@@ -125,6 +131,15 @@ impl Handle {
     /// Every program's network use over the last `window`, busiest first.
     pub fn usage(&self, window: Duration) -> Vec<UsageRow> {
         lock(&self.shared.usage).report(unix_now(), window)
+    }
+
+    /// Search connection history, usage over any range, breakdowns and
+    /// reports. Can be cloned into other threads.
+    pub fn history(&self) -> History {
+        History {
+            connections: self.shared.connections.clone(),
+            usage: self.shared.usage.clone(),
+        }
     }
 
     /// Forget all usage history, including what was saved to disk.
@@ -154,6 +169,7 @@ impl Drop for Handle {
         self.shared.stop.store(true, Ordering::Relaxed);
         let _ = self.wake.send(());
         lock(&self.shared.usage).save();
+        lock(&self.shared.connections).flush(unix_now());
         drop(lock(&self.shared.trace).take());
     }
 }
@@ -213,12 +229,18 @@ pub fn spawn(
         data.as_ref().map(|d| d.join("usage.json")),
         config.history_days,
     );
+    let connections = ConnHistory::new(
+        data.as_deref(),
+        config.connection_history.clone(),
+        unix_now(),
+    );
     let shared = Arc::new(Shared {
         snapshot: Mutex::new(Arc::new(Snapshot::default())),
         stop: AtomicBool::new(false),
         interval_ms: AtomicU64::new(interval.max(MIN_INTERVAL).as_millis() as u64),
         config: Mutex::new(config),
-        usage: Mutex::new(usage),
+        usage: Arc::new(Mutex::new(usage)),
+        connections: Arc::new(Mutex::new(connections)),
         trace: Mutex::new(trace),
     });
 
@@ -818,6 +840,17 @@ impl State {
             &config,
         );
 
+        self.record_history(
+            shared,
+            &config,
+            &flows,
+            &local_ips,
+            &sockets,
+            &socket_info,
+            &processes,
+            unix,
+        );
+
         Snapshot {
             taken_at: unix,
             processes,
@@ -929,6 +962,146 @@ impl State {
         });
         hosts.truncate(MAX_REMOTE_HOSTS);
         hosts
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Connection history and usage breakdowns
+
+impl State {
+    /// Record every connection in the connection history, and add to usage
+    /// history which part of each program's traffic stayed on the local
+    /// network, who signed it, and which addresses and ports it went to.
+    /// Programs the incognito settings exclude are left out.
+    #[allow(clippy::too_many_arguments)]
+    fn record_history(
+        &mut self,
+        shared: &Shared,
+        config: &Config,
+        flows: &HashMap<wiresight_win::FlowKey, wiresight_win::FlowBytes>,
+        local_ips: &HashSet<IpAddr>,
+        sockets: &[Socket],
+        socket_info: &[SocketInfo],
+        processes: &[ProcessEntry],
+        unix: u64,
+    ) {
+        let measuring = self.traffic_source.is_measuring();
+        let by_pid: HashMap<u32, &ProcessEntry> =
+            processes.iter().map(|p| (p.info.pid, p)).collect();
+        let allowed = |p: &ProcessEntry| config.records(&p.info.name, p.info.exe.as_deref());
+        let mut sightings: Vec<Sighting> = Vec::new();
+        let mut local_bytes: HashMap<String, (u64, u64)> = HashMap::new();
+        let mut publishers: HashMap<String, String> = HashMap::new();
+        let mut endpoints: Vec<EndpointDelta> = Vec::new();
+
+        for (key, bytes) in flows {
+            let (local, remote) = orient(key.source, key.destination, local_ips);
+            let ip = remote.ip();
+            let internal = ip.is_loopback() || local_ips.contains(&ip);
+            if (internal && !config.count_loopback) || ip.is_unspecified() {
+                continue;
+            }
+            let Some(process) = by_pid.get(&key.pid).filter(|p| allowed(p)) else {
+                continue;
+            };
+            let protocol = match key.protocol {
+                FlowProtocol::Tcp => Protocol::Tcp,
+                FlowProtocol::Udp => Protocol::Udp,
+            };
+            let reach = if internal {
+                Reach::ThisPc
+            } else {
+                Reach::of(ip)
+            };
+            let host = (!internal)
+                .then(|| self.hosts.name(ip, config.host_names))
+                .flatten();
+            let program = program_key(&process.info.name, process.info.exe.as_deref());
+            if reach != Reach::Internet {
+                let entry = local_bytes.entry(program.clone()).or_default();
+                entry.0 += bytes.received;
+                entry.1 += bytes.sent;
+            }
+            if let Some(signer) = process.image.signature.signer() {
+                publishers.insert(program, signer.to_owned());
+            }
+            endpoints.push(EndpointDelta {
+                ip,
+                port: remote.port(),
+                protocol,
+                host: host.clone(),
+                program: process.info.name.clone(),
+                down: bytes.received,
+                up: bytes.sent,
+            });
+            sightings.push(Sighting {
+                program: process.info.name.clone(),
+                exe: process.info.exe.clone(),
+                pid: key.pid,
+                protocol,
+                local: Some(local),
+                remote,
+                host,
+                reach,
+                at: unix,
+                down: bytes.received,
+                up: bytes.sent,
+                blocked: 0,
+                first: None,
+            });
+        }
+
+        for (i, socket) in sockets.iter().enumerate() {
+            let Some(remote) = socket.remote else {
+                continue;
+            };
+            let ip = remote.ip();
+            let internal = ip.is_loopback() || local_ips.contains(&ip);
+            if socket.pid == 0
+                || remote.port() == 0
+                || ip.is_unspecified()
+                || (internal && !config.count_loopback)
+            {
+                continue;
+            }
+            let Some(process) = by_pid.get(&socket.pid).filter(|p| allowed(p)) else {
+                continue;
+            };
+            sightings.push(Sighting {
+                program: process.info.name.clone(),
+                exe: process.info.exe.clone(),
+                pid: socket.pid,
+                protocol: socket.protocol,
+                local: Some(socket.local),
+                remote,
+                host: socket_info.get(i).and_then(|s| s.host.clone()),
+                reach: if internal {
+                    Reach::ThisPc
+                } else {
+                    Reach::of(ip)
+                },
+                at: unix,
+                down: 0,
+                up: 0,
+                blocked: 0,
+                first: None,
+            });
+        }
+
+        if measuring {
+            lock(&shared.usage).record_detail(
+                unix,
+                local_bytes.into_iter().map(|(k, (d, u))| (k, d, u)),
+                publishers,
+                endpoints,
+            );
+        }
+        let mut history = lock(&shared.connections);
+        for sighting in sightings {
+            history.observe(sighting);
+        }
+        history.read_blocks(unix, |name, exe| config.records(name, exe));
+        history.tick(unix);
     }
 }
 
