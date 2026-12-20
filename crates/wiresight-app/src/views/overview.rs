@@ -180,6 +180,7 @@ impl App {
             let extras = widgets::GraphExtras {
                 markers: &markers,
                 pinned: self.shell.pinned,
+                style: self.prefs.overview.chart_style,
             };
             if let Some(at) =
                 widgets::traffic_graph(ui, &self.history, self.now(), window, 230.0, &extras)

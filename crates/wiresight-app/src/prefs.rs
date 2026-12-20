@@ -62,6 +62,107 @@ impl UsageWindow {
     }
 }
 
+/// How the usage chart on the Traffic page is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ChartStyle {
+    /// Download and upload rates as lines with a shaded area.
+    #[default]
+    Line,
+    /// Per period: lowest to highest rate, with the middle half as a body.
+    Candles,
+    /// Bytes per period, download and upload side by side.
+    Columns,
+    /// Bytes per period, upload stacked on download.
+    StackedColumns,
+    /// Rate per period split into the busiest programs.
+    Programs,
+    /// Hour of day by day, coloured by traffic.
+    Heatmap,
+    /// Download above the axis, upload below.
+    Mirrored,
+}
+
+impl ChartStyle {
+    pub const ALL: [ChartStyle; 7] = [
+        ChartStyle::Line,
+        ChartStyle::Candles,
+        ChartStyle::Columns,
+        ChartStyle::StackedColumns,
+        ChartStyle::Programs,
+        ChartStyle::Heatmap,
+        ChartStyle::Mirrored,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartStyle::Line => "Line over time",
+            ChartStyle::Candles => "Candlesticks",
+            ChartStyle::Columns => "Columns",
+            ChartStyle::StackedColumns => "Stacked columns",
+            ChartStyle::Programs => "Top programs",
+            ChartStyle::Heatmap => "Hour grid",
+            ChartStyle::Mirrored => "Mirrored area",
+        }
+    }
+
+    /// Short name for the buttons on the chart.
+    pub fn short(self) -> &'static str {
+        match self {
+            ChartStyle::Line => "Line",
+            ChartStyle::Candles => "Candles",
+            ChartStyle::Columns => "Columns",
+            ChartStyle::StackedColumns => "Stacked",
+            ChartStyle::Programs => "Programs",
+            ChartStyle::Heatmap => "Grid",
+            ChartStyle::Mirrored => "Mirrored",
+        }
+    }
+
+    pub fn explain(self) -> &'static str {
+        match self {
+            ChartStyle::Line => "Download and upload speed over time.",
+            ChartStyle::Candles => {
+                "One pair of candles per period. The thin line runs from the slowest to the \
+                 fastest moment, the thick body covers the middle half of the moments, and \
+                 the tick marks the typical (median) speed."
+            }
+            ChartStyle::Columns => "How much was downloaded and uploaded in each period.",
+            ChartStyle::StackedColumns => {
+                "How much was moved in each period, upload stacked on download."
+            }
+            ChartStyle::Programs => {
+                "Speed over time, split into the five busiest programs and everything else."
+            }
+            ChartStyle::Heatmap => {
+                "Each square is one hour of one day; brighter squares moved more. Needs the \
+                 7-day window."
+            }
+            ChartStyle::Mirrored => "Download above the line, upload below it.",
+        }
+    }
+}
+
+/// How the live graph on the overview is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum LiveStyle {
+    #[default]
+    Line,
+    Mirrored,
+    Columns,
+}
+
+impl LiveStyle {
+    pub const ALL: [LiveStyle; 3] = [LiveStyle::Line, LiveStyle::Mirrored, LiveStyle::Columns];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            LiveStyle::Line => "Line",
+            LiveStyle::Mirrored => "Mirrored area",
+            LiveStyle::Columns => "Columns",
+        }
+    }
+}
+
 /// Cards on the overview, and how they are set up.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -70,6 +171,8 @@ pub struct OverviewPrefs {
     pub chart: bool,
     /// Minutes of history in the traffic chart.
     pub chart_minutes: u32,
+    /// How the traffic chart is drawn.
+    pub chart_style: LiveStyle,
     pub top_now: bool,
     pub top_over_time: bool,
     pub over_time_window: UsageWindow,
@@ -91,6 +194,7 @@ impl Default for OverviewPrefs {
             stats: true,
             chart: true,
             chart_minutes: 3,
+            chart_style: LiveStyle::Line,
             top_now: true,
             top_over_time: true,
             over_time_window: UsageWindow::Hour1,
@@ -121,6 +225,8 @@ pub struct Prefs {
     pub highlight_new_secs: u64,
     pub traffic_window: UsageWindow,
     pub usage_sort: (UsageCol, bool),
+    /// Style the Traffic page's usage chart starts with.
+    pub traffic_chart: ChartStyle,
     /// Window of the per-program chart in the detail panel.
     pub detail_window: UsageWindow,
     pub firewall: wiresight_collect::firewall::Config,
@@ -225,6 +331,7 @@ impl Default for Prefs {
             highlight_new_secs: 15,
             traffic_window: UsageWindow::Hour1,
             usage_sort: (UsageCol::Total, true),
+            traffic_chart: ChartStyle::Line,
             detail_window: UsageWindow::Min15,
             firewall: Default::default(),
             discovery: Default::default(),
@@ -285,5 +392,31 @@ impl Prefs {
         let temp = file.with_extension("tmp");
         std::fs::write(&temp, json).map_err(|e| e.to_string())?;
         std::fs::rename(&temp, &file).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_settings_load_with_chart_defaults() {
+        let old = r#"{"refresh_secs": 5.0, "overview": {"rows": 8}}"#;
+        let prefs: Prefs = serde_json::from_str(old).expect("loads");
+        assert_eq!(prefs.traffic_chart, ChartStyle::Line);
+        assert_eq!(prefs.overview.chart_style, LiveStyle::Line);
+        assert_eq!(prefs.overview.rows, 8);
+        let prefs = Prefs {
+            traffic_chart: ChartStyle::Candles,
+            overview: OverviewPrefs {
+                chart_style: LiveStyle::Mirrored,
+                ..OverviewPrefs::default()
+            },
+            ..Prefs::default()
+        };
+        let json = serde_json::to_string(&prefs).expect("saves");
+        let back: Prefs = serde_json::from_str(&json).expect("loads");
+        assert_eq!(back.traffic_chart, ChartStyle::Candles);
+        assert_eq!(back.overview.chart_style, LiveStyle::Mirrored);
     }
 }
