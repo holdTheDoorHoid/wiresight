@@ -2,6 +2,7 @@
 
 pub mod alerts;
 pub mod connections;
+pub mod dataplan;
 pub mod firewall;
 pub mod internet;
 pub mod network;
@@ -10,5 +11,6 @@ pub mod popups;
 pub mod processes;
 pub mod remote;
 pub mod settings;
+pub mod shell;
 pub mod table;
 pub mod traffic;

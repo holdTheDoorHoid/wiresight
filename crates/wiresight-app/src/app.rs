@@ -104,7 +104,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 14] = [
+const TOUR: [(&str, View, Option<Section>); 16] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -113,7 +113,9 @@ const TOUR: [(&str, View, Option<Section>); 14] = [
     ("firewall", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("settings-general", View::Settings, Some(Section::General)),
     ("settings", View::Settings, Some(Section::Display)),
+    ("settings-dataplan", View::Settings, Some(Section::DataPlan)),
     ("settings-alerts", View::Settings, Some(Section::Alerts)),
     ("settings-firewall", View::Settings, Some(Section::Firewall)),
     ("settings-network", View::Settings, Some(Section::Network)),
@@ -153,6 +155,8 @@ pub struct App {
     pub(crate) internet_page: crate::views::internet::Page,
     pub(crate) remote_page: crate::views::remote::Page,
     pub(crate) alert_state: crate::views::alerts::AlertState,
+    /// Tray icon, mini viewer, data plan and other things around the window.
+    pub(crate) shell: crate::views::shell::Shell,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -161,6 +165,7 @@ impl App {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         screenshots: Option<PathBuf>,
+        start_hidden: bool,
     ) -> Result<Self, String> {
         let has_icons = theme::install(&cc.egui_ctx);
         let ctx = cc.egui_ctx.clone();
@@ -181,6 +186,7 @@ impl App {
             internet_page: crate::views::internet::Page::new(ctx, &prefs),
             remote_page: crate::views::remote::Page::new(ctx, &prefs),
             alert_state: crate::views::alerts::AlertState::new(),
+            shell: crate::views::shell::Shell::new(start_hidden),
             collector,
             snapshot,
             view: View::Overview,
@@ -296,6 +302,51 @@ impl App {
         self.saved_prefs = self.prefs.clone();
     }
 
+    /// The busiest programs and hosts in the current snapshot, for the graph.
+    fn moment(&self) -> Option<Arc<widgets::Moment>> {
+        const KEEP: usize = 6;
+        if !self.snapshot.traffic_source.is_measuring() {
+            return None;
+        }
+        let mut programs: std::collections::HashMap<&str, (f64, f64)> =
+            std::collections::HashMap::new();
+        for p in &self.snapshot.processes {
+            if let Some(t) = p.traffic.filter(|t| t.rate() > 0.0) {
+                let entry = programs.entry(p.info.name.as_str()).or_default();
+                entry.0 += t.down_per_sec;
+                entry.1 += t.up_per_sec;
+            }
+        }
+        let mut programs: Vec<(String, f64, f64)> = programs
+            .into_iter()
+            .map(|(name, (d, u))| (name.to_owned(), d, u))
+            .collect();
+        programs.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+        programs.truncate(KEEP);
+        let mut hosts: Vec<(String, f64, f64)> = self
+            .snapshot
+            .remote_hosts
+            .iter()
+            .filter_map(|h| {
+                let t = h.traffic.filter(|t| t.rate() > 0.0)?;
+                let name = h.host.clone().unwrap_or_else(|| h.ip.to_string());
+                Some((name, t.down_per_sec, t.up_per_sec))
+            })
+            .collect();
+        hosts.sort_by(|a, b| (b.1 + b.2).total_cmp(&(a.1 + a.2)));
+        hosts.truncate(KEEP);
+        if programs.is_empty() && hosts.is_empty() {
+            return None;
+        }
+        Some(Arc::new(widgets::Moment { programs, hosts }))
+    }
+
+    /// Nobody has touched the keyboard or mouse for five minutes.
+    fn user_idle(&self) -> bool {
+        const IDLE_AFTER: u64 = 300;
+        wiresight_collect::idle_seconds().is_some_and(|s| s >= IDLE_AFTER)
+    }
+
     /// Take the collector's latest snapshot. True if it is new.
     fn pull_snapshot(&mut self) -> bool {
         if self.paused {
@@ -307,10 +358,13 @@ impl App {
         }
         self.snapshot = latest;
         let now = self.now();
+        let moment = self.moment();
         self.history.push_back(Sample {
             at: now,
             down: self.snapshot.net.received_per_sec,
             up: self.snapshot.net.sent_per_sec,
+            idle: self.user_idle(),
+            moment,
         });
         while self
             .history
@@ -669,6 +723,8 @@ impl eframe::App for App {
         self.sync_prefs();
         let fresh = self.pull_snapshot();
         let ctx = ui.ctx().clone();
+        self.shell_tick(&ctx);
+        self.data_plan_tick(fresh);
         self.run_alerts(&ctx, fresh);
         self.popups(&ctx);
         self.firewall_tick(&ctx);

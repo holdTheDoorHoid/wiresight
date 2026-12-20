@@ -22,8 +22,34 @@ pub fn bytes(count: u64) -> String {
     }
 }
 
-/// A transfer rate such as `320 KB/s`.
+static BITS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Show rates in bits per second (`12 Mbit/s`) instead of bytes.
+pub fn set_bits(on: bool) {
+    BITS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// A rate in bits per second, with decimal units as network speeds use.
+fn bit_rate(bytes_per_sec: f64) -> String {
+    const UNITS: [&str; 5] = ["bit/s", "kbit/s", "Mbit/s", "Gbit/s", "Tbit/s"];
+    let mut value = (bytes_per_sec * 8.0).max(0.0);
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 || value >= 100.0 {
+        format!("{value:.0} {}", UNITS[unit])
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+/// A transfer rate such as `320 KB/s`, or `2.6 Mbit/s` when bits are chosen.
 pub fn rate(bytes_per_sec: f64) -> String {
+    if BITS.load(std::sync::atomic::Ordering::Relaxed) {
+        return bit_rate(bytes_per_sec);
+    }
     let (value, unit) = scaled(bytes_per_sec);
     if unit == "B" || value >= 100.0 {
         format!("{value:.0} {unit}/s")

@@ -24,6 +24,11 @@ pub use usage::{Pattern, UsageRow};
 /// Call once at start-up, before any window opens, so host names can be
 /// read from the DNS cache.
 pub use wiresight_win::init_com_security;
+/// The tray icon, starting with Windows, idle time and the local clock.
+pub use wiresight_win::{
+    Tray, TrayEvent, TrayState, idle_seconds, set_startup_command, startup_command,
+    utc_offset_minutes, work_area,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {

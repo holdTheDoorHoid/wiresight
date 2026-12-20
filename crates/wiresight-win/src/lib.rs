@@ -31,6 +31,10 @@ mod resolvers;
 mod services;
 #[cfg(windows)]
 mod signature;
+#[cfg(windows)]
+mod startup;
+#[cfg(windows)]
+mod tray;
 pub mod wfp;
 #[cfg(windows)]
 mod wide;
@@ -80,6 +84,10 @@ pub use resolvers::{InternetFacts, internet_facts};
 pub use services::{ServiceInfo, services_by_pid};
 #[cfg(windows)]
 pub use signature::verify_signature;
+#[cfg(windows)]
+pub use startup::{set_startup_command, startup_command};
+#[cfg(windows)]
+pub use tray::{Tray, TrayEvent, TrayState, idle_seconds};
 
 #[cfg(not(windows))]
 mod fallback {
@@ -149,6 +157,43 @@ mod fallback {
     pub fn warning_sound() {}
     pub fn work_area() -> Option<(i32, i32, i32, i32)> {
         None
+    }
+    pub fn idle_seconds() -> Option<u64> {
+        None
+    }
+    pub fn startup_command(_name: &str) -> Option<String> {
+        None
+    }
+    pub fn set_startup_command(_name: &str, _command: Option<&str>) -> Result<(), String> {
+        Err("only on Windows".into())
+    }
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum TrayEvent {
+        Open,
+        Snooze(u32),
+        ToggleIncognito,
+        ToggleMiniViewer,
+        Quit,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Eq)]
+    pub struct TrayState {
+        pub incognito: bool,
+        pub mini_viewer: bool,
+        pub snoozed: Option<String>,
+        pub tip: String,
+    }
+    #[derive(Debug)]
+    pub struct Tray;
+    impl Tray {
+        pub fn new(
+            _icon: Vec<u8>,
+            _size: u32,
+            _wake: Box<dyn Fn() + Send>,
+        ) -> Option<(Self, std::sync::mpsc::Receiver<TrayEvent>)> {
+            None
+        }
+        pub fn set_state(&self, _state: TrayState) {}
+        pub fn notify(&self, _title: &str, _body: &str, _warning: bool) {}
     }
     /// Day of week (0 = Sunday), hour and minute; UTC off Windows.
     pub fn local_time() -> (u8, u8, u8) {

@@ -30,6 +30,99 @@ pub const WARNING: Color32 = Color32::from_rgb(248, 188, 92);
 pub const ALERT: Color32 = Color32::from_rgb(240, 100, 112);
 
 pub const RADIUS: u8 = 10;
+
+/// Colour sets for the traffic graphs: incoming, then outgoing.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize,
+)]
+pub enum GraphColors {
+    #[default]
+    Wiresight,
+    Ocean,
+    Forest,
+    Sunset,
+    Mono,
+    Custom,
+}
+
+impl GraphColors {
+    pub const ALL: [GraphColors; 6] = [
+        GraphColors::Wiresight,
+        GraphColors::Ocean,
+        GraphColors::Forest,
+        GraphColors::Sunset,
+        GraphColors::Mono,
+        GraphColors::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            GraphColors::Wiresight => "Blue and pink",
+            GraphColors::Ocean => "Teal and orange",
+            GraphColors::Forest => "Green and gold",
+            GraphColors::Sunset => "Violet and coral",
+            GraphColors::Mono => "Light and grey",
+            GraphColors::Custom => "My own colours",
+        }
+    }
+
+    /// Incoming and outgoing colours. `custom` is used for [`Self::Custom`].
+    pub fn colors(self, custom: ([u8; 3], [u8; 3])) -> (Color32, Color32) {
+        let rgb = |c: [u8; 3]| Color32::from_rgb(c[0], c[1], c[2]);
+        match self {
+            GraphColors::Wiresight => (DOWN, UP),
+            GraphColors::Ocean => (
+                Color32::from_rgb(64, 196, 200),
+                Color32::from_rgb(250, 160, 80),
+            ),
+            GraphColors::Forest => (
+                Color32::from_rgb(96, 206, 130),
+                Color32::from_rgb(236, 200, 90),
+            ),
+            GraphColors::Sunset => (
+                Color32::from_rgb(160, 120, 255),
+                Color32::from_rgb(255, 128, 110),
+            ),
+            GraphColors::Mono => (
+                Color32::from_rgb(225, 228, 245),
+                Color32::from_rgb(150, 150, 185),
+            ),
+            GraphColors::Custom => (rgb(custom.0), rgb(custom.1)),
+        }
+    }
+}
+
+static GRAPH_DOWN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GRAPH_UP: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn pack(c: Color32) -> u32 {
+    u32::from_be_bytes([c.r(), c.g(), c.b(), 1])
+}
+
+fn unpack(v: u32, fallback: Color32) -> Color32 {
+    let [r, g, b, set] = v.to_be_bytes();
+    if set == 0 {
+        fallback
+    } else {
+        Color32::from_rgb(r, g, b)
+    }
+}
+
+/// Use these colours for incoming and outgoing traffic in graphs.
+pub fn set_graph_colors(down: Color32, up: Color32) {
+    GRAPH_DOWN.store(pack(down), std::sync::atomic::Ordering::Relaxed);
+    GRAPH_UP.store(pack(up), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Incoming traffic colour in graphs.
+pub fn down() -> Color32 {
+    unpack(GRAPH_DOWN.load(std::sync::atomic::Ordering::Relaxed), DOWN)
+}
+
+/// Outgoing traffic colour in graphs.
+pub fn up() -> Color32 {
+    unpack(GRAPH_UP.load(std::sync::atomic::Ordering::Relaxed), UP)
+}
 /// Background of pop-up cards.
 pub const POPUP: Color32 = Color32::from_rgb(77, 67, 147);
 
@@ -42,6 +135,8 @@ pub mod icon {
     pub const SETTINGS: &str = "\u{E713}";
     pub const SEARCH: &str = "\u{E721}";
     pub const CLOSE: &str = "\u{E711}";
+    /// Open in a new window.
+    pub const OPEN: &str = "\u{E8A7}";
     pub const DOWN: &str = "\u{E896}";
     pub const UP: &str = "\u{E898}";
     pub const TRAFFIC: &str = "\u{E9D2}";

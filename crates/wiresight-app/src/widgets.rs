@@ -13,12 +13,41 @@ use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
 use wiresight_collect::Pattern;
 
 /// One measurement of machine-wide network throughput.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Sample {
     /// Seconds since the app started.
     pub at: f64,
     pub down: f64,
     pub up: f64,
+    /// Nobody was using the computer.
+    pub idle: bool,
+    /// Who was busy at that moment, when per-program traffic is measured.
+    pub moment: Option<std::sync::Arc<Moment>>,
+}
+
+/// The busiest programs and hosts at one point of the graph.
+#[derive(Debug, Clone, Default)]
+pub struct Moment {
+    /// Name, download rate, upload rate; busiest first.
+    pub programs: Vec<(String, f64, f64)>,
+    pub hosts: Vec<(String, f64, f64)>,
+}
+
+/// Something to mark on the graph's time line, such as an alert.
+#[derive(Debug, Clone)]
+pub struct Marker {
+    /// Seconds since the app started, like [`Sample::at`].
+    pub at: f64,
+    pub color: Color32,
+    pub text: String,
+}
+
+/// Extra layers for [`traffic_graph`].
+#[derive(Debug, Default)]
+pub struct GraphExtras<'a> {
+    pub markers: &'a [Marker],
+    /// A moment the user clicked, drawn as a line.
+    pub pinned: Option<f64>,
 }
 
 pub fn card_frame() -> Frame {
@@ -154,9 +183,17 @@ pub fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
 }
 
 /// Live area chart of download and upload rates over the last `window` seconds.
-pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: f64, height: f32) {
+/// Returns the time of the sample the user clicked, if any.
+pub fn traffic_graph(
+    ui: &mut Ui,
+    history: &VecDeque<Sample>,
+    now: f64,
+    window: f64,
+    height: f32,
+    extras: &GraphExtras<'_>,
+) -> Option<f64> {
     let (response, painter) =
-        ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::hover());
+        ui.allocate_painter(Vec2::new(ui.available_width(), height), Sense::click());
     let full = response.rect;
     // Leave room on the left for axis labels.
     let plot = Rect::from_min_max(
@@ -196,13 +233,43 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
             FontId::proportional(13.0),
             FAINT,
         );
-        return;
+        return None;
     }
 
     let clip = painter.with_clip_rect(plot);
+    // Idle stretches: shaded bands, like a dimmed screen.
+    let mut run: Option<f32> = None;
+    for pair in visible.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        if a.idle && run.is_none() {
+            run = Some(x_of(a.at));
+        }
+        if !b.idle
+            && let Some(start) = run.take()
+        {
+            clip.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(start, plot.top()),
+                    Pos2::new(x_of(b.at), plot.bottom()),
+                ),
+                0,
+                theme::DEEP.gamma_multiply(0.55),
+            );
+        }
+    }
+    if let (Some(start), Some(last)) = (run, visible.last()) {
+        clip.rect_filled(
+            Rect::from_min_max(
+                Pos2::new(start, plot.top()),
+                Pos2::new(x_of(last.at), plot.bottom()),
+            ),
+            0,
+            theme::DEEP.gamma_multiply(0.55),
+        );
+    }
     for (color, pick) in [
-        (theme::UP, (|s: &Sample| s.up) as fn(&Sample) -> f64),
-        (theme::DOWN, |s: &Sample| s.down),
+        (theme::up(), (|s: &Sample| s.up) as fn(&Sample) -> f64),
+        (theme::down(), |s: &Sample| s.down),
     ] {
         let points: Vec<Pos2> = visible
             .iter()
@@ -211,6 +278,49 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
         let points = smooth(&points, plot.bottom());
         clip.add(area(&points, plot.bottom(), color));
         clip.line(points, Stroke::new(1.5, color.gamma_multiply(1.0)));
+    }
+
+    // Alerts on the time line: a small dot under the plot, with the text on hover.
+    let mut marker_tip = None;
+    for marker in extras.markers {
+        if now - marker.at > window || marker.at > now {
+            continue;
+        }
+        let center = Pos2::new(x_of(marker.at), plot.bottom() + 4.0);
+        painter.circle_filled(center, 3.5, marker.color);
+        if response
+            .hover_pos()
+            .is_some_and(|p| (p - center).length() < 7.0)
+        {
+            marker_tip = Some(marker.text.clone());
+        }
+    }
+    if let Some(at) = extras.pinned.filter(|at| now - at <= window) {
+        let x = x_of(at);
+        painter.vline(
+            x,
+            plot.y_range(),
+            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.8)),
+        );
+    }
+    let nearest_to = |x: f32| {
+        visible
+            .iter()
+            .min_by(|a, b| (x_of(a.at) - x).abs().total_cmp(&(x_of(b.at) - x).abs()))
+            .map(|s| s.at)
+    };
+    let clicked = response
+        .clicked()
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .filter(|p| plot.contains(*p))
+        .and_then(|p| nearest_to(p.x));
+    if let Some(text) = marker_tip {
+        response.clone().on_hover_text(text);
+        return clicked;
+    }
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
     // Read-out for the sample nearest the pointer.
@@ -227,14 +337,20 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
                 plot.y_range(),
                 Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
             );
-            painter.circle_filled(Pos2::new(x, y_of(sample.down)), 3.5, theme::DOWN);
-            painter.circle_filled(Pos2::new(x, y_of(sample.up)), 3.5, theme::UP);
-            let text = format!(
+            painter.circle_filled(Pos2::new(x, y_of(sample.down)), 3.5, theme::down());
+            painter.circle_filled(Pos2::new(x, y_of(sample.up)), 3.5, theme::up());
+            let mut text = format!(
                 "{} ago\n↓ {}\n↑ {}",
                 format::age((now - sample.at).max(0.0) as u64),
                 format::rate(sample.down),
                 format::rate(sample.up)
             );
+            if sample.idle {
+                text.push_str("\nComputer idle");
+            }
+            if sample.moment.is_some() {
+                text.push_str("\nClick to see who");
+            }
             let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
             let size = galley.size() + Vec2::new(20.0, 14.0);
             let left = if x + 12.0 + size.x > plot.right() {
@@ -253,6 +369,7 @@ pub fn traffic_graph(ui: &mut Ui, history: &VecDeque<Sample>, now: f64, window: 
             painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
         }
     }
+    clicked
 }
 
 /// Horizontal bar showing `fraction` of the available width.
@@ -388,7 +505,7 @@ pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Res
             painter.rect_filled(
                 Rect::from_min_max(Pos2::new(x, bottom - d), Pos2::new(x + width * 0.8, bottom)),
                 0,
-                theme::DOWN,
+                theme::down(),
             );
         }
         if u > 0.0 {
@@ -398,7 +515,7 @@ pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Res
                     Pos2::new(x + width * 0.8, bottom - d),
                 ),
                 0,
-                theme::UP,
+                theme::up(),
             );
         }
     }

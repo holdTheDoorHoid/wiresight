@@ -18,10 +18,11 @@ use std::process::ExitCode;
 use eframe::egui;
 use wiresight_core::APP_NAME;
 
-fn run_window(screenshots: Option<std::path::PathBuf>) -> Result<(), String> {
+fn run_window(screenshots: Option<std::path::PathBuf>, start_hidden: bool) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
+            .with_icon(views::shell::window_icon())
             .with_inner_size([1400.0, 860.0])
             .with_min_inner_size([1160.0, 640.0]),
         ..Default::default()
@@ -29,7 +30,7 @@ fn run_window(screenshots: Option<std::path::PathBuf>) -> Result<(), String> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, screenshots)?))),
+        Box::new(move |cc| Ok(Box::new(app::App::new(cc, screenshots, start_hidden)?))),
     )
     .map_err(|e| e.to_string())
 }
@@ -40,9 +41,10 @@ fn main() -> ExitCode {
     let _ = wiresight_collect::init_com_security();
     let mut args = std::env::args().skip(1);
     let result = match args.next().as_deref() {
-        None => run_window(None),
+        None => run_window(None, false),
+        Some(views::shell::START_HIDDEN) => run_window(None, true),
         Some("--screenshots") => match args.next() {
-            Some(folder) => run_window(Some(folder.into())),
+            Some(folder) => run_window(Some(folder.into()), false),
             None => Err("--screenshots needs a folder to save into".to_owned()),
         },
         Some("--snapshot") => cli::text().map(|text| println!("{text}")),
@@ -51,8 +53,9 @@ fn main() -> ExitCode {
             wiresight_collect::firewall::emergency_off().map(|text| println!("{text}"))
         }
         Some(_) => Err(format!(
-            "usage: wiresight [--snapshot | --json | --screenshots <folder> | --firewall-off]\n\n\
+            "usage: wiresight [--background | --snapshot | --json | --screenshots <folder> | --firewall-off]\n\n\
              With no argument, opens the {APP_NAME} window.\n  \
+             --background  start in the notification area, without a window\n  \
              --snapshot  print a summary of processes, sockets and findings\n  \
              --json      print the full snapshot as JSON\n  \
              --screenshots <folder>  save a picture of every view, then exit\n  \
