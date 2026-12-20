@@ -15,6 +15,7 @@ const MAX_PER_SNAPSHOT: usize = 10;
 /// How many lists are turned on.
 pub(super) fn lists_on(settings: &wiresight_collect::firewall::feeds::Settings) -> usize {
     std::iter::once(&CUSTOM)
+        .chain([&wiresight_collect::crowdsec::BLOCKLIST])
         .chain(FEEDS.iter())
         .filter(|f| settings.choice(f).on)
         .count()
@@ -136,6 +137,8 @@ impl App {
         ui.add_space(8.0);
 
         self.custom_list_card(ui, now, &mut update);
+        ui.add_space(8.0);
+        self.crowdsec_threat_cards(ui, now, &mut update);
         ui.add_space(8.0);
 
         let settings = &mut self.prefs.firewall.threat_lists;
@@ -293,10 +296,18 @@ impl App {
 
     fn threat_blocking(&mut self, ui: &mut Ui) {
         let blocks = self.firewall_page.sent_blocks.clone();
-        let wants_block = std::iter::once(&CUSTOM).chain(FEEDS.iter()).any(|f| {
-            let c = self.prefs.firewall.threat_lists.choice(f);
-            c.on && c.block && f.can_block()
-        });
+        let lapi_on = self.prefs.firewall.crowdsec.lapi.on;
+        let wants_block = std::iter::once(&CUSTOM)
+            .chain([
+                &wiresight_collect::crowdsec::BLOCKLIST,
+                &wiresight_collect::crowdsec::LAPI,
+            ])
+            .chain(FEEDS.iter())
+            .any(|f| {
+                let c = self.prefs.firewall.threat_lists.choice(f);
+                let on = c.on || (lapi_on && f.id == wiresight_collect::crowdsec::LAPI.id);
+                on && c.block && f.can_block()
+            });
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             section(

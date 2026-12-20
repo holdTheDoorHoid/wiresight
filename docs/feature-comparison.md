@@ -53,7 +53,8 @@ Status key:
 | Automatic cleanup of rules for uninstalled or inactive apps (Free) | Built | Deleted programs on by default; unused for N days off by default. |
 | Turn firewall control off and back on, keeping rules (Free) | Built | Pause firewall: every Wiresight filter out of Windows until resumed. |
 | VirusTotal on the firewall list (Free) | Have | |
-| Suspicious hosts list (Free) | Have | Five threat lists, opt-in, plus a local custom list. |
+| Suspicious hosts list (Free) | Have | Five threat lists, opt-in, plus a local custom list and a CrowdSec blocklist integration. |
+| Intrusion response (not in GlassWire) | Built | CrowdSec: link to a local CrowdSec engine as a bouncer, built-in leaky-bucket auto-block of floods, port scans and repeated logins, and CTI reputation lookups. |
 
 ### Alerts and security monitors
 

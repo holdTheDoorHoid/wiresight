@@ -25,6 +25,7 @@ use super::{
     BlockSet, FEEDS, Feed, FeedStatus, Format, ListData, Settings, ThreatIndex, block_set, feed,
 };
 use crate::config::{data_dir, write_atomic};
+use crate::crowdsec::{self, BLOCKLIST};
 
 /// How often the thread looks for lists that are due.
 const TICK: Duration = Duration::from_secs(60);
@@ -53,6 +54,9 @@ enum Msg {
     Settings(Settings),
     UpdateNow(&'static str),
     Delete(&'static str),
+    /// A list kept by another service (the CrowdSec engine link); `None`
+    /// takes it away.
+    External(&'static Feed, Option<Arc<ListData>>, Box<FeedStatus>),
     Wake,
 }
 
@@ -176,6 +180,17 @@ impl FeedService {
         }
     }
 
+    /// Hand over a list kept elsewhere (the CrowdSec engine link), or
+    /// take it away with `None`. It is used as if turned on.
+    pub fn set_external(
+        &self,
+        feed: &'static Feed,
+        data: Option<Arc<ListData>>,
+        status: FeedStatus,
+    ) {
+        self.send(Msg::External(feed, data, Box::new(status)));
+    }
+
     /// Delete a list's saved copy and status.
     pub fn delete(&self, id: &str) {
         if let Some(feed) = feed(id) {
@@ -278,18 +293,58 @@ enum Fetched {
     },
 }
 
+/// Where a list is downloaded from.
+struct Source {
+    urls: Vec<String>,
+    /// An `Authorization` header value (HTTP basic authentication).
+    auth: Option<String>,
+}
+
+/// The URLs of `feed`, and its login if it needs one.
+fn source(feed: &Feed, settings: &Settings) -> Result<Source, String> {
+    if feed.id != BLOCKLIST.id {
+        return Ok(Source {
+            urls: feed.urls.iter().map(|u| (*u).to_owned()).collect(),
+            auth: None,
+        });
+    }
+    let url = settings.crowdsec_url.trim();
+    if url.is_empty() {
+        return Err(
+            "Give the blocklist integration's address in Settings › Firewall › CrowdSec.".into(),
+        );
+    }
+    crowdsec::check_blocklist_url(url)?;
+    let (user, password) = crowdsec::blocklist_login().ok_or(
+        "Save the blocklist integration's username and password in Settings › Firewall › \
+         CrowdSec.",
+    )?;
+    Ok(Source {
+        urls: vec![url.to_owned()],
+        auth: Some(crowdsec::basic_auth(&user, &password)),
+    })
+}
+
 /// Download every URL of `feed`. Returns an error and whether automatic
 /// updates should pause (the provider refused).
-fn fetch(feed: &Feed, last_modified: Option<&str>) -> Result<Fetched, (String, bool)> {
+fn fetch(
+    feed: &Feed,
+    source: &Source,
+    last_modified: Option<&str>,
+) -> Result<Fetched, (String, bool)> {
     let agent = agent();
     let mut bytes = Vec::new();
     let mut modified = None;
     // Conditional requests only make sense when there is one file.
-    let conditional = feed.urls.len() == 1;
-    for url in feed.urls {
-        let mut request = agent.get(*url);
+    let conditional = source.urls.len() == 1;
+    for url in &source.urls {
+        let url = url.as_str();
+        let mut request = agent.get(url);
         if conditional && let Some(date) = last_modified {
             request = request.header("if-modified-since", date);
+        }
+        if let Some(auth) = &source.auth {
+            request = request.header("authorization", auth.as_str());
         }
         let host = url
             .strip_prefix("https://")
@@ -302,6 +357,15 @@ fn fetch(feed: &Feed, last_modified: Option<&str>) -> Result<Fetched, (String, b
         match status {
             200 => {}
             304 if conditional => return Ok(Fetched::NotModified),
+            401 | 403 if source.auth.is_some() => {
+                return Err((
+                    format!(
+                        "{host} refused the username or password (HTTP {status}). Check them in \
+                         Settings › Firewall › CrowdSec. Automatic updates are paused."
+                    ),
+                    true,
+                ));
+            }
             401 | 403 | 404 | 410 | 451 => {
                 return Err((
                     format!(
@@ -363,6 +427,8 @@ struct Lists {
     data: HashMap<&'static str, Arc<ListData>>,
     /// Your own list, with what it was read from.
     custom: Option<(custom::Key, Arc<ListData>)>,
+    /// Lists kept by other services (the CrowdSec engine link).
+    external: BTreeMap<&'static str, (&'static Feed, Arc<ListData>)>,
 }
 
 impl Lists {
@@ -438,7 +504,7 @@ impl Lists {
     /// Rebuild the index and block set from the current settings.
     fn publish(&mut self, shared: &Shared) {
         let settings = lock(&shared.settings).clone();
-        for feed in &FEEDS {
+        for feed in FEEDS.iter().chain([&BLOCKLIST]) {
             if settings.choice(feed).on {
                 self.load(shared, feed);
             } else {
@@ -449,24 +515,33 @@ impl Lists {
         self.refresh_custom(shared, false);
         let exceptions = settings.exception_set();
         // Your own list comes first, so it keeps its entries if the block
-        // limit is reached.
+        // limit is reached, then the CrowdSec engine's decisions and
+        // blocklist.
         let custom = self.custom.as_ref().map(|(_, d)| (&CUSTOM, d.clone()));
         let all: Vec<(&'static Feed, Arc<ListData>)> = custom
             .into_iter()
+            .chain(self.external.values().map(|(f, d)| (*f, d.clone())))
             .chain(
-                FEEDS
-                    .iter()
+                std::iter::once(&BLOCKLIST)
+                    .chain(FEEDS.iter())
                     .filter_map(|feed| self.data.get(feed.id).map(|d| (feed, d.clone()))),
             )
             .collect();
+        let choice = |feed: &Feed| {
+            let mut choice = settings.choice(feed);
+            // Lists from other services are on while they are handed over.
+            if self.external.contains_key(feed.id) {
+                choice.on = true;
+            }
+            choice
+        };
         let index = ThreatIndex::new(
-            all.iter()
-                .map(|(feed, d)| (*feed, settings.choice(feed), d.clone())),
+            all.iter().map(|(feed, d)| (*feed, choice(feed), d.clone())),
             exceptions.clone(),
         );
         let blocks = block_set(
             all.iter().filter_map(|(feed, d)| {
-                let choice = settings.choice(feed);
+                let choice = choice(feed);
                 (choice.on && choice.block).then_some((*feed, &**d))
             }),
             &exceptions,
@@ -509,7 +584,10 @@ fn download(shared: &Shared, lists: &mut Lists, feed: &'static Feed) {
         s.downloading = true;
         s.last_try = Some(now);
     });
-    let result = fetch(feed, last_modified.as_deref());
+    let settings = lock(&shared.settings).clone();
+    let result = source(feed, &settings)
+        .map_err(|e| (e, false))
+        .and_then(|src| fetch(feed, &src, last_modified.as_deref()));
     // Ok(None): not modified. Err((message, pause updates)).
     type Outcome = Result<Option<(ListData, FeedStatus, Option<String>)>, (String, bool)>;
     let outcome: Outcome = match result {
@@ -559,6 +637,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
     let mut lists = Lists {
         data: HashMap::new(),
         custom: None,
+        external: BTreeMap::new(),
     };
     lists.publish(&shared);
     loop {
@@ -589,6 +668,19 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
                             shared.save_status();
                             republish = true;
                         }
+                        Msg::External(feed, data, status) => {
+                            match data {
+                                Some(d) => {
+                                    lists.external.insert(feed.id, (feed, d));
+                                    lock(&shared.status).insert(feed.id, *status);
+                                }
+                                None => {
+                                    lists.external.remove(feed.id);
+                                    lock(&shared.status).remove(feed.id);
+                                }
+                            }
+                            republish = true;
+                        }
                         Msg::Wake => {}
                     }
                 }
@@ -608,7 +700,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
         }
         let settings = lock(&shared.settings).clone();
         let mut downloaded = false;
-        for feed in &FEEDS {
+        for feed in FEEDS.iter().chain([&BLOCKLIST]) {
             if shared.stop.load(Ordering::Relaxed) {
                 break;
             }
@@ -657,6 +749,20 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>) {
 mod tests {
     use super::*;
     use crate::firewall::feeds::FeedChoice;
+    use crate::firewall::ranges::RangeSet;
+
+    #[test]
+    fn blocklist_source_needs_an_address() {
+        let settings = Settings::default();
+        assert!(source(&BLOCKLIST, &settings).is_err());
+        let http = Settings {
+            crowdsec_url: "http://admin.api.crowdsec.net/x".into(),
+            ..Settings::default()
+        };
+        assert!(source(&BLOCKLIST, &http).is_err());
+        let spamhaus = source(&FEEDS[0], &settings);
+        assert!(matches!(spamhaus, Ok(s) if s.urls.len() == 2 && s.auth.is_none()));
+    }
 
     fn on(settings: &mut Settings, feed: &Feed) {
         settings.set_choice(
@@ -743,6 +849,7 @@ mod tests {
         let mut lists = Lists {
             data: HashMap::new(),
             custom: None,
+            external: BTreeMap::new(),
         };
         lists.publish(&shared);
         let blocks = lock(&shared.blocks).clone().unwrap_or_default();
@@ -804,6 +911,54 @@ mod tests {
             lock(&shared.status).get(CUSTOM.id).map(|s| s.entries),
             Some(1)
         );
+
+        // The CrowdSec engine's decisions: on while handed over, blocked by
+        // default, and first after your own list.
+        let mut engine = RangeSet::new();
+        engine.push_addr(
+            "192.0.2.200"
+                .parse()
+                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+        );
+        engine.push_addr(
+            "203.0.113.50"
+                .parse()
+                .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED)),
+        );
+        engine.normalize();
+        lists.external.insert(
+            crowdsec::LAPI.id,
+            (
+                &crowdsec::LAPI,
+                Arc::new(ListData {
+                    ranges: engine,
+                    ..ListData::default()
+                }),
+            ),
+        );
+        lists.publish(&shared);
+        let blocks = lock(&shared.blocks).clone().unwrap_or_default();
+        assert_eq!(
+            blocks.feeds,
+            vec!["custom", "crowdsec-lapi", "spamhaus-drop"]
+        );
+        assert!(
+            blocks.ranges.contains(
+                "203.0.113.50"
+                    .parse()
+                    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            )
+        );
+        lists.external.clear();
+        lists.publish(&shared);
+        let blocks = lock(&shared.blocks).clone().unwrap_or_default();
+        assert!(
+            !blocks.ranges.contains(
+                "203.0.113.50"
+                    .parse()
+                    .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+            )
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -811,7 +966,11 @@ mod tests {
     #[ignore = "contacts the list providers over the internet"]
     fn downloads_real_lists() {
         for feed in &FEEDS {
-            match fetch(feed, None) {
+            let src = source(feed, &Settings::default()).unwrap_or(Source {
+                urls: Vec::new(),
+                auth: None,
+            });
+            match fetch(feed, &src, None) {
                 Ok(Fetched::Body { bytes, .. }) => {
                     assert!(read_list(feed, &bytes).is_ok(), "{}", feed.id);
                 }

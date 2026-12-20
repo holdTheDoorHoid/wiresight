@@ -6,6 +6,7 @@
 pub mod alerting;
 mod collector;
 pub mod config;
+pub mod crowdsec;
 pub mod discovery;
 pub mod firewall;
 mod hash;

@@ -102,10 +102,13 @@ pub enum ExternalKind {
     WhileAway,
     /// Data use is close to or over the data plan's limit.
     DataPlan,
+    /// One address flooded, scanned or kept trying to log in to this PC
+    /// (auto-block).
+    InboundAbuse,
 }
 
 impl ExternalKind {
-    pub const ALL: [ExternalKind; 21] = [
+    pub const ALL: [ExternalKind; 22] = [
         ExternalKind::FirewallBlocked,
         ExternalKind::FirewallNewProgram,
         ExternalKind::NewDevice,
@@ -127,6 +130,7 @@ impl ExternalKind {
         ExternalKind::DeviceOnlineOffline,
         ExternalKind::WhileAway,
         ExternalKind::DataPlan,
+        ExternalKind::InboundAbuse,
     ];
 
     pub fn label(self) -> &'static str {
@@ -152,6 +156,7 @@ impl ExternalKind {
             ExternalKind::DeviceOnlineOffline => "A watched device goes offline or comes back",
             ExternalKind::WhileAway => "Summary of what happened while you were away",
             ExternalKind::DataPlan => "Data plan limit",
+            ExternalKind::InboundAbuse => "An address floods, scans or keeps trying to log in",
         }
     }
 }
@@ -891,6 +896,15 @@ impl Config {
                     Severity::Warning,
                     Trigger::External {
                         kind: ExternalKind::DataPlan,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    31,
+                    "Incoming abuse (auto-block)",
+                    Severity::Alert,
+                    Trigger::External {
+                        kind: ExternalKind::InboundAbuse,
                     },
                     popup,
                 ),

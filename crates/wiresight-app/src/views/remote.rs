@@ -264,8 +264,13 @@ pub(crate) fn attribution(ui: &mut Ui) {
 /// Something the detail window asks the app to do.
 enum Action {
     Copied(&'static str),
-    Lookup { refresh: bool },
+    Lookup {
+        refresh: bool,
+    },
     OpenSettings,
+    /// Look the address up on CrowdSec's CTI.
+    Reputation,
+    OpenFirewallSettings,
 }
 
 /// One label and value row in a grid, with an optional copy button.
@@ -450,6 +455,21 @@ impl App {
                 Some(Action::OpenSettings) => {
                     self.view = View::Settings;
                     self.settings_section = crate::views::settings::Section::RemoteInfo;
+                }
+                Some(Action::OpenFirewallSettings) => {
+                    self.view = View::Settings;
+                    self.settings_section = crate::views::settings::Section::Firewall;
+                }
+                Some(Action::Reputation) => {
+                    let result = self
+                        .firewall_page
+                        .crowdsec
+                        .cti
+                        .as_ref()
+                        .map(|c| c.lookup(ip, true));
+                    if let Some(Err(e)) = result {
+                        self.notify(e.to_string());
+                    }
                 }
                 None => {}
             }
@@ -699,6 +719,8 @@ impl App {
             }
         }
         ui.add_space(10.0);
+        self.crowdsec_reputation(ui, ip, action);
+        ui.add_space(10.0);
         ui.separator();
         ui.horizontal(|ui| {
             if ui
@@ -718,6 +740,189 @@ impl App {
                  which finds the record at whichever registry holds it.",
             );
         });
+    }
+
+    /// CrowdSec's reputation of an internet address, on request.
+    fn crowdsec_reputation(&self, ui: &mut Ui, ip: IpAddr, action: &mut Option<Action>) {
+        use wiresight_collect::crowdsec::cti::{Answer, Item, State};
+        widgets::caption(ui, "Reputation (CrowdSec)");
+        let Some(cti) = &self.firewall_page.crowdsec.cti else {
+            ui.label(widgets::muted("The lookup service could not start."));
+            return;
+        };
+        let limit = self.prefs.firewall.crowdsec.cti.monthly_limit;
+        let remaining = cti.remaining();
+        let has_key = self.firewall_page.crowdsec.cti_key_stored;
+        let ask = |ui: &mut Ui, action: &mut Option<Action>, label: &str| {
+            if has_key {
+                if ui
+                    .add_enabled(remaining > 0, egui::Button::new(label))
+                    .on_hover_text("Sends this address and your key to cti.api.crowdsec.net")
+                    .clicked()
+                {
+                    *action = Some(Action::Reputation);
+                }
+                ui.label(widgets::small(format!(
+                    "{remaining} of {limit} lookups left this month"
+                )));
+            } else if ui.button("Add a CrowdSec key in Settings").clicked() {
+                *action = Some(Action::OpenFirewallSettings);
+            }
+        };
+        let state = cti.state(ip);
+        match state {
+            State::None | State::Failed(_) => {
+                if let State::Failed(e) = &state {
+                    ui.label(RichText::new(e).color(theme::WARNING).size(12.5));
+                }
+                ui.add(
+                    egui::Label::new(widgets::small(
+                        "What CrowdSec's network of sensors has seen this address do: its \
+                         reputation, behaviours and attacks. Looking it up sends this address \
+                         and your CTI key to cti.api.crowdsec.net and uses one of your monthly \
+                         lookups.",
+                    ))
+                    .wrap(),
+                );
+                ui.horizontal(|ui| ask(ui, action, "Look up on CrowdSec"));
+            }
+            State::Queued | State::Running => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(widgets::muted("Asking CrowdSec…"));
+                });
+            }
+            State::Done { answer, fetched_at } => {
+                match &*answer {
+                    Answer::NotKnown => {
+                        ui.label("CrowdSec has no reports of this address.");
+                    }
+                    Answer::Found(r) => {
+                        let color = match r.reputation.as_str() {
+                            "malicious" => theme::ALERT,
+                            "suspicious" => theme::WARNING,
+                            "safe" | "benign" => theme::OK,
+                            _ => MUTED,
+                        };
+                        ui.horizontal(|ui| {
+                            let word = if r.reputation.is_empty() {
+                                "unknown"
+                            } else {
+                                r.reputation.as_str()
+                            };
+                            widgets::badge(ui, word, color);
+                            if !r.confidence.is_empty() {
+                                ui.label(widgets::small(format!("{} confidence", r.confidence)));
+                            }
+                        });
+                        let titles = |items: &[Item]| {
+                            items
+                                .iter()
+                                .map(|i| i.title().to_owned())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        };
+                        grid(ui, "addr-crowdsec", |ui| {
+                            if let Some(n) = r.background_noise_score {
+                                let word = if r.background_noise.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({})", r.background_noise)
+                                };
+                                ui.label(widgets::muted("Background noise"));
+                                ui.label(format!("{n} of 10{word}")).on_hover_text(
+                                    "How much of the internet this address scans: 10 means it \
+                                     knocks on everyone's door, 0 that it picks its targets.",
+                                );
+                                ui.end_row();
+                            }
+                            row(ui, "Behaviours", &titles(&r.behaviors), false, action);
+                            row(
+                                ui,
+                                "Classified as",
+                                &titles(&r.classifications),
+                                false,
+                                action,
+                            );
+                            row(
+                                ui,
+                                "Known false alarm",
+                                &titles(&r.false_positives),
+                                false,
+                                action,
+                            );
+                            row(
+                                ui,
+                                "Attacks seen",
+                                &titles(&r.attack_details),
+                                false,
+                                action,
+                            );
+                            let mitre = r
+                                .mitre_techniques
+                                .iter()
+                                .map(|m| {
+                                    if m.label.is_empty() {
+                                        m.name.clone()
+                                    } else {
+                                        format!("{} {}", m.name, m.label)
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            row(ui, "MITRE techniques", &mitre, false, action);
+                            row(ui, "CVEs", &r.cves.join(", "), true, action);
+                            row(ui, "First seen", date(&r.first_seen), false, action);
+                            row(ui, "Last seen", date(&r.last_seen), false, action);
+                            let total: i64 = r.target_countries.iter().map(|(_, n)| *n).sum();
+                            let targets = r
+                                .target_countries
+                                .iter()
+                                .take(6)
+                                .map(|(c, n)| {
+                                    if total > 0 {
+                                        format!("{c} {}%", n * 100 / total)
+                                    } else {
+                                        c.clone()
+                                    }
+                                })
+                                .collect::<Vec<_>>()
+                                .join(", ");
+                            row(ui, "Targets in", &targets, false, action);
+                            if let Some(s) = r.overall {
+                                row(
+                                    ui,
+                                    "Scores (of 5)",
+                                    &format!(
+                                        "threat {}, aggressiveness {}, trust {}, anomaly {}",
+                                        s.threat, s.aggressiveness, s.trust, s.anomaly
+                                    ),
+                                    false,
+                                    action,
+                                );
+                            }
+                            let network = match (r.ip_range.is_empty(), r.ip_range_score) {
+                                (false, Some(score)) => {
+                                    format!("{} (range score {score} of 5)", r.ip_range)
+                                }
+                                _ => r.ip_range.clone(),
+                            };
+                            row(ui, "Range", &network, false, action);
+                            if r.proxy_or_vpn == Some(true) {
+                                row(ui, "Proxy or VPN", "Yes", false, action);
+                            }
+                        });
+                    }
+                }
+                ui.horizontal(|ui| {
+                    ui.label(widgets::small(format!(
+                        "Fetched {} ago from CrowdSec",
+                        format::age(App::wall_clock().saturating_sub(fetched_at))
+                    )));
+                    ask(ui, action, "Look up again");
+                });
+            }
+        }
     }
 
     /// This feature's section of Settings.
