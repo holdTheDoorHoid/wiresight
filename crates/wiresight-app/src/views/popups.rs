@@ -344,7 +344,11 @@ impl App {
 }
 
 /// Where the pop-up window goes, in points, from the screen's work area.
-fn corner_position(ctx: &egui::Context, corner: Corner, size: Vec2) -> Option<egui::Pos2> {
+pub(crate) fn corner_position(
+    ctx: &egui::Context,
+    corner: Corner,
+    size: Vec2,
+) -> Option<egui::Pos2> {
     let (left, top, right, bottom) = alerting::work_area()?;
     let scale = ctx.native_pixels_per_point().unwrap_or(1.0).max(0.5);
     let (left, top, right, bottom) = (

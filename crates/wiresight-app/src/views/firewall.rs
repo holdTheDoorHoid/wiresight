@@ -4,6 +4,7 @@
 //! Learning mode and application profiles live in `firewall/learning.rs`,
 //! threat lists in `firewall/threats.rs`.
 
+mod ask;
 mod learning;
 mod threats;
 
@@ -24,8 +25,8 @@ use wiresight_collect::firewall::rule::{
 };
 use wiresight_collect::firewall::{
     Action, Attempt, Blocked, Builtin, Cause, Config, Direction, EngineState, Event, FeedService,
-    Firewall, Lifetime, Mode, Origin, Protocol, Remote, Rule, RuleFile, SYSTEM_PROGRAM, StartMode,
-    Status,
+    Firewall, Lifetime, Mode, Origin, ProgramSetting, Protocol, Remote, Rule, RuleFile,
+    SYSTEM_PROGRAM, StartMode, Status,
 };
 use wiresight_core::{AddrScope, ProcessEntry, Protocol as SocketProtocol, Snapshot, Socket};
 
@@ -272,6 +273,7 @@ enum Confirm {
     Delete(u64, String),
     Emergency,
     Lockdown,
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,6 +409,15 @@ pub(crate) struct Page {
     seen_snapshot: u64,
     /// Learning ended at this time; its rules are offered for review.
     review_since: Option<u64>,
+    /// Ask to connect: questions waiting for an answer.
+    ask: wiresight_collect::firewall::ask::Queue,
+    /// `taken_at` of the snapshot last looked at for questions.
+    ask_seen_snapshot: u64,
+    /// Rules revision questions were last checked against.
+    ask_revision: u64,
+    /// Publishers of programs asked about, by lower-case path, kept for
+    /// programs that have since closed.
+    ask_publishers: HashMap<String, wiresight_core::SignatureStatus>,
 }
 
 impl Page {
@@ -447,6 +458,10 @@ impl Page {
             threat_alerted: HashMap::new(),
             seen_snapshot: 0,
             review_since: None,
+            ask: Default::default(),
+            ask_seen_snapshot: 0,
+            ask_revision: 0,
+            ask_publishers: HashMap::new(),
         };
         page.refresh();
         page
@@ -825,6 +840,7 @@ fn cause_text(cause: Cause, file: &RuleFile) -> String {
             .map_or_else(|| format!("Rule {id} (removed)"), Rule::summary),
         Cause::Builtin(b) => format!("Built-in: {}", b.label()),
         Cause::Lockdown => "Lockdown: no rule allows it".to_owned(),
+        Cause::Ask => "Ask to connect: held back until you decide".to_owned(),
         Cause::BlockAll => "Block all".to_owned(),
         Cause::Loopback => "Traffic on this PC".to_owned(),
         Cause::ThreatList => "On a threat list you block".to_owned(),
@@ -836,6 +852,10 @@ fn event_text(event: &Event) -> String {
     match event {
         Event::NewProgram(b) => format!(
             "{} wants to go online and is blocked by lockdown. Open Firewall to allow it.",
+            b.name()
+        ),
+        Event::Ask(b) => format!(
+            "{} wants to go online and is held back until you decide.",
             b.name()
         ),
         Event::Blocked(b) => match b.remote {
@@ -1066,6 +1086,8 @@ impl App {
         let events = fw.take_events();
         page.refresh();
         page.refresh_feeds();
+        self.firewall_ask_tick(ctx, &events);
+        let page = &mut self.firewall_page;
         if let Some(Event::LearningEnded { since, .. }) = events
             .iter()
             .find(|e| matches!(e, Event::LearningEnded { .. }))
@@ -1083,6 +1105,8 @@ impl App {
         let mut notices = Vec::new();
         for event in &events {
             let (kind, b) = match event {
+                // Questions have their own cards.
+                Event::Ask(_) => continue,
                 Event::Blocked(b) => (ExternalKind::FirewallBlocked, b),
                 Event::NewProgram(b) => (ExternalKind::FirewallNewProgram, b),
                 other => {
@@ -1251,6 +1275,21 @@ impl App {
                     .to_owned(),
                 "Switch to lockdown",
             ),
+            Confirm::Ask => (
+                "Switch to Ask to connect?".to_owned(),
+                format!(
+                    "Programs without an Allow rule can no longer connect out until you answer. \
+                     When one tries, a small card appears in the {} corner of the screen, also \
+                     while Wiresight is minimised: Allow, Block, Local network only or Decide \
+                     later. Each answer except \"Decide later\" becomes a rule. Without an \
+                     answer within {} seconds the program stays blocked. Windows' own \
+                     essentials stay allowed, as in lockdown. While Wiresight is closed, \
+                     nobody is asked and new programs simply stay blocked.",
+                    self.prefs.firewall.ask_corner.label().to_lowercase(),
+                    self.prefs.firewall.ask_timeout_secs
+                ),
+                "Switch to Ask to connect",
+            ),
         };
         let mut answer = None;
         let response = egui::Modal::new(egui::Id::unique("firewall-confirm")).show(ctx, |ui| {
@@ -1260,7 +1299,7 @@ impl App {
             wrap(ui, body.as_str());
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let danger = !matches!(confirm, Confirm::Lockdown);
+                let danger = !matches!(confirm, Confirm::Lockdown | Confirm::Ask);
                 let button = egui::Button::new(RichText::new(yes).color(if danger {
                     BLOCK
                 } else {
@@ -1306,6 +1345,13 @@ impl App {
                 }
                 self.notify("Lockdown is on");
             }
+            Confirm::Ask => {
+                if let Some(fw) = self.firewall_handle() {
+                    fw.set_block_all(false);
+                    fw.set_mode(Mode::Ask);
+                }
+                self.notify("Ask to connect is on");
+            }
         }
         self.firewall_page.loaded = None;
     }
@@ -1338,6 +1384,7 @@ impl App {
                 ui.add_space(8.0);
                 self.firewall_modes(ui);
                 ui.add_space(8.0);
+                self.firewall_questions(ui);
                 self.firewall_learning_card(ui);
                 ui.add_space(12.0);
                 let lists_on = threats::lists_on(&self.prefs.firewall.threat_lists);
@@ -1470,6 +1517,15 @@ impl App {
                 "Only allowed programs go out".to_owned(),
                 theme::WARNING,
             )
+        } else if file.mode == Mode::Ask {
+            (
+                "Ask",
+                match page.ask.open() {
+                    0 => "New programs are asked about".to_owned(),
+                    n => format!("{n} waiting for your answer"),
+                },
+                theme::WARNING,
+            )
         } else {
             (
                 "Normal",
@@ -1573,7 +1629,7 @@ impl App {
                 });
             });
             ui.add_space(6.0);
-            ui.columns(3, |columns| {
+            ui.columns(4, |columns| {
                 let tile =
                     |ui: &mut Ui, selected: bool, color: Color32, title: &str, text: &str| {
                         let frame = Frame::new()
@@ -1620,6 +1676,16 @@ impl App {
                 }
                 if tile(
                     &mut columns[1],
+                    mode == Mode::Ask && block_all.is_none(),
+                    theme::ACCENT,
+                    "Ask to connect",
+                    "Like lockdown, and a new program that tries to go out brings up a \
+                     question: allow, block or local network only.",
+                ) {
+                    choose = Some(Mode::Ask);
+                }
+                if tile(
+                    &mut columns[2],
                     mode == Mode::Lockdown && block_all.is_none(),
                     theme::WARNING,
                     "Lockdown",
@@ -1638,7 +1704,7 @@ impl App {
                         .to_owned(),
                 };
                 if tile(
-                    &mut columns[2],
+                    &mut columns[3],
                     block_all.is_some(),
                     BLOCK,
                     if block_all.is_some() {
@@ -1682,6 +1748,8 @@ impl App {
         if let Some(new) = choose {
             if new == Mode::Lockdown && mode != Mode::Lockdown {
                 self.firewall_page.confirm = Some(Confirm::Lockdown);
+            } else if new == Mode::Ask && mode != Mode::Ask {
+                self.firewall_page.confirm = Some(Confirm::Ask);
             } else if let Some(fw) = self.firewall_handle() {
                 if block_all.is_some() {
                     fw.set_block_all(false);
@@ -2502,7 +2570,9 @@ impl App {
             "The hosts file can send a website's name to a different address. Malware sometimes \
              changes it. Wiresight only reads it, once a minute; it never changes it.",
         );
-        ui.add_space(4.0);
+        self.firewall_ask_settings(ui);
+        ui.add_space(10.0);
+        ui.label(widgets::strong("Emergency stop"));
         if ui
             .button(RichText::new("Remove all Wiresight rules from Windows").color(BLOCK))
             .clicked()

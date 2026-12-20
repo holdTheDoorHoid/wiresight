@@ -14,6 +14,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wiresight_win::wfp::{DeviceMap, DropEvent, Engine, FilterSpec, InstalledFilter, Layer};
 
+use super::Config;
 use super::log::{BlockLog, Blocked};
 use super::plan::{self, Builtin, Cause, Inputs, Mode, Planned, is_threat_key};
 use super::ranges::RangeSet;
@@ -21,7 +22,6 @@ use super::reconcile::diff;
 use super::rule::{Action, Attempt, Rule, SYSTEM_PROGRAM};
 use super::store::{BlockAll, RuleFile};
 use super::tamper::{self, HostsChange, HostsWatch};
-use super::{Config, StartMode};
 use crate::config::data_dir;
 
 /// How often Windows' filters are compared with the plan, to notice and
@@ -96,6 +96,9 @@ pub enum Event {
     Blocked(Blocked),
     /// In lockdown, a program tried to go out for the first time.
     NewProgram(Blocked),
+    /// A program was held back to ask the user (Ask mode, or a program
+    /// set to ask).
+    Ask(Blocked),
     /// Wiresight's filters in Windows were changed by someone else and
     /// have been put back.
     ChangedOutside { missing: usize, unexpected: usize },
@@ -189,12 +192,12 @@ impl Shared {
         }
     }
 
-    /// The filters Windows should have now.
-    fn plan(&self) -> Vec<Planned> {
+    /// Run `f` with what the plan depends on now.
+    fn with_inputs<R>(&self, f: impl FnOnce(&Inputs) -> R) -> R {
         let file = lock(&self.file).clone();
         let config = lock(&self.config).clone();
         let threats = lock(&self.threats).clone();
-        plan::plan(&Inputs {
+        f(&Inputs {
             rules: &file.rules,
             mode: file.mode,
             block_all: file.block_all.is_some(),
@@ -206,6 +209,11 @@ impl Shared {
             threats: threats.as_deref(),
             malware_ports: config.block_malware_ports,
         })
+    }
+
+    /// The filters Windows should have now.
+    fn plan(&self) -> Vec<Planned> {
+        self.with_inputs(plan::plan)
     }
 
     fn threats_known(&self) -> bool {
@@ -267,18 +275,12 @@ impl Firewall {
             learning_ended = Some(learning);
             file_changed = true;
         }
-        match config.start_mode {
-            // Learning decides the mode while it runs.
-            _ if file.learning.is_some() => {}
-            StartMode::Keep => {}
-            StartMode::Normal => {
-                file_changed |= file.mode != Mode::Normal;
-                file.mode = Mode::Normal;
-            }
-            StartMode::Lockdown => {
-                file_changed |= file.mode != Mode::Lockdown;
-                file.mode = Mode::Lockdown;
-            }
+        // Learning decides the mode while it runs.
+        if file.learning.is_none()
+            && let Some(mode) = config.start_mode.mode()
+        {
+            file_changed |= file.mode != mode;
+            file.mode = mode;
         }
 
         let log_path = log_path();
@@ -481,25 +483,34 @@ impl Firewall {
 
     /// What Wiresight's rules would do with a connection, and why.
     pub fn decide(&self, attempt: &Attempt, loopback: bool) -> (Action, Option<Cause>) {
-        let file = lock(&self.shared.file).clone();
-        let config = lock(&self.shared.config).clone();
-        let threats = lock(&self.shared.threats).clone();
-        plan::decide(
-            &Inputs {
-                rules: &file.rules,
-                mode: file.mode,
-                block_all: file.block_all.is_some(),
-                builtins: &config.lockdown_allow,
-                self_exe: self.shared.self_exe.as_deref(),
-                windows_dir: &self.shared.windows_dir,
-                now: unix_now(),
-                boot: self.shared.boot,
-                threats: threats.as_deref(),
-                malware_ports: config.block_malware_ports,
-            },
-            attempt,
-            loopback,
-        )
+        self.shared
+            .with_inputs(|inputs| plan::decide(inputs, attempt, loopback))
+    }
+
+    /// Whether anything can lead to an "ask to connect" question now.
+    pub fn may_ask(&self) -> bool {
+        self.shared.with_inputs(super::ask::may_ask)
+    }
+
+    /// Connections in `snapshot` that are held back to ask about.
+    pub fn ask_requests(&self, snapshot: &wiresight_core::Snapshot) -> Vec<super::ask::Request> {
+        self.shared
+            .with_inputs(|inputs| super::ask::from_snapshot(snapshot, inputs))
+    }
+
+    /// Whether a question about `program` still stands: no rule decides
+    /// its first attempt yet.
+    pub fn still_asks(&self, question: &super::ask::Question) -> bool {
+        let attempt = Attempt {
+            program: Some(&question.program),
+            remote: question.remote,
+            remote_port: question.port,
+            local_port: 0,
+            protocol: question.protocol,
+            outbound: true,
+        };
+        self.shared
+            .with_inputs(|inputs| super::ask::asks(inputs, &attempt))
     }
 
     /// What learning mode would add for the programs in `snapshot`.
@@ -750,7 +761,19 @@ fn record(shared: &Shared, state: &mut SyncState, event: DropEvent) -> bool {
         cause,
     };
     let recorded = lock(&shared.log).record(entry.clone());
-    if cause == Cause::Lockdown && recorded.new_program && config.notify_new_program {
+    let asking = match cause {
+        Cause::Ask => true,
+        Cause::Rule(id) => lock(&shared.file).rule(id).is_some_and(|r| {
+            r.origin == super::rule::Origin::ProgramSetting(super::rule::ProgramSetting::DefaultAsk)
+        }),
+        _ => false,
+    };
+    if asking {
+        // The interface keeps one question per program.
+        if recorded.new_entry {
+            shared.push_event(Event::Ask(entry));
+        }
+    } else if cause == Cause::Lockdown && recorded.new_program && config.notify_new_program {
         shared.push_event(Event::NewProgram(entry));
     } else if recorded.new_entry && config.notify_blocked {
         shared.push_event(Event::Blocked(entry));

@@ -423,6 +423,9 @@ pub enum Origin {
     Learned,
     /// Added from an application profile; holds the profile's ID.
     Profile(String),
+    /// Made from a program's settings panel; changing the settings
+    /// replaces these rules.
+    ProgramSetting(ProgramSetting),
 }
 
 impl Origin {
@@ -431,6 +434,36 @@ impl Origin {
             Origin::User => "Made by you",
             Origin::Learned => "Learned",
             Origin::Profile(_) => "From a profile",
+            Origin::ProgramSetting(_) => "Program setting",
+        }
+    }
+}
+
+/// One switch of a program's settings panel, which a rule stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProgramSetting {
+    /// Default action: allow going out.
+    DefaultAllow,
+    /// Default action: block, both ways.
+    DefaultBlock,
+    /// Default action: block going out and ask.
+    DefaultAsk,
+    BlockInternet,
+    BlockLocal,
+    BlockThisPc,
+    BlockIncoming,
+}
+
+impl ProgramSetting {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProgramSetting::DefaultAllow => "Default: allow",
+            ProgramSetting::DefaultBlock => "Default: block",
+            ProgramSetting::DefaultAsk => "Default: ask",
+            ProgramSetting::BlockInternet => "Block internet",
+            ProgramSetting::BlockLocal => "Block local network",
+            ProgramSetting::BlockThisPc => "Block this PC",
+            ProgramSetting::BlockIncoming => "Block incoming",
         }
     }
 }

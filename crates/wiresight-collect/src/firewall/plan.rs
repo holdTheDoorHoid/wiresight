@@ -52,13 +52,33 @@ pub enum Mode {
     /// Outgoing connections are blocked unless a rule (or a built-in
     /// exception) allows them.
     Lockdown,
+    /// Like lockdown, and the user is asked right away about each program
+    /// that is held back.
+    Ask,
 }
 
 impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Normal, Mode::Ask, Mode::Lockdown];
+
     pub fn label(self) -> &'static str {
         match self {
             Mode::Normal => "Normal",
             Mode::Lockdown => "Lockdown",
+            Mode::Ask => "Ask to connect",
+        }
+    }
+
+    /// Outgoing connections no rule allows are blocked.
+    pub fn holds_unknown(self) -> bool {
+        matches!(self, Mode::Lockdown | Mode::Ask)
+    }
+
+    /// Why a connection no rule allows is blocked in this mode.
+    fn catch_all(self) -> Cause {
+        if self == Mode::Ask {
+            Cause::Ask
+        } else {
+            Cause::Lockdown
         }
     }
 }
@@ -172,6 +192,8 @@ pub enum Cause {
     Rule(u64),
     Builtin(Builtin),
     Lockdown,
+    /// Held back in Ask mode until the user decides.
+    Ask,
     BlockAll,
     Loopback,
     /// The address is on a threat list set to block.
@@ -206,6 +228,25 @@ pub struct Inputs<'a> {
     pub threats: Option<&'a RangeSet>,
     /// Block the malware port list.
     pub malware_ports: bool,
+}
+
+impl<'a> Inputs<'a> {
+    /// Inputs with nothing on but `rules`: normal mode, no threat lists, no
+    /// malware ports. For tests and for working out "what if".
+    pub fn new(rules: &'a [Rule], builtins: &'a Builtins, windows_dir: &'a Path) -> Inputs<'a> {
+        Inputs {
+            rules,
+            mode: Mode::Normal,
+            block_all: false,
+            builtins,
+            self_exe: None,
+            windows_dir,
+            now: 0,
+            boot: None,
+            threats: None,
+            malware_ports: false,
+        }
+    }
 }
 
 fn rule_weight(rule: &Rule) -> u64 {
@@ -547,7 +588,7 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
         out.extend(threat_filters(threats));
     }
 
-    if inputs.mode == Mode::Lockdown {
+    if inputs.mode.holds_unknown() {
         for (builtin, rule) in builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir) {
             out.extend(rule_filters(
                 &rule,
@@ -557,15 +598,20 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
                 &format!("Lockdown exception: {}", builtin.label()),
             ));
         }
+        let name = if inputs.mode == Mode::Ask {
+            "Ask to connect: block outgoing connections no rule allows"
+        } else {
+            "Lockdown: block outgoing connections no rule allows"
+        };
         for layer in [Layer::ConnectV4, Layer::ConnectV6] {
             out.push(bare(
-                "Lockdown: block outgoing connections no rule allows",
+                name,
                 layer,
                 FilterAction::Block,
                 WEIGHT_LOCKDOWN,
                 Persistence::Persistent,
                 Vec::new(),
-                Cause::Lockdown,
+                inputs.mode.catch_all(),
             ));
         }
     }
@@ -635,7 +681,7 @@ pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Op
     {
         candidates.push((WEIGHT_THREATS, Action::Block, Cause::ThreatList));
     }
-    if inputs.mode == Mode::Lockdown {
+    if inputs.mode.holds_unknown() {
         candidates.extend(
             builtin_rules(inputs.builtins, inputs.self_exe, inputs.windows_dir)
                 .into_iter()
@@ -643,7 +689,7 @@ pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Op
                 .map(|(b, r)| (rule_weight(&r), r.action, Cause::Builtin(b))),
         );
         if attempt.outbound {
-            candidates.push((WEIGHT_LOCKDOWN, Action::Block, Cause::Lockdown));
+            candidates.push((WEIGHT_LOCKDOWN, Action::Block, inputs.mode.catch_all()));
         }
     }
     candidates
