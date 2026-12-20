@@ -966,6 +966,9 @@ pub struct Report {
     /// Newest first, at most a few hundred.
     pub recent: Vec<Record>,
     pub total_records: usize,
+    /// Dashboard numbers per period, indexed by
+    /// [`super::dashboard::Range::index`].
+    pub dashboards: Vec<super::dashboard::Dashboard>,
 }
 
 impl Default for Report {
@@ -1051,6 +1054,7 @@ pub fn build_report(records: &[Record], now: u64, config: &Config) -> Report {
         latest,
         recent,
         total_records: records.len(),
+        dashboards: super::dashboard::build_all(records, now),
     };
     report.summary = summarize(&report, now, config);
     report
@@ -1389,6 +1393,7 @@ mod tests {
                 targets,
                 dns_ok,
                 dns_ms: None,
+                web: Vec::new(),
             }),
         }
     }

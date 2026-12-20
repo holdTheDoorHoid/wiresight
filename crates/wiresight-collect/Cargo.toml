@@ -19,6 +19,9 @@ sha2 = "0.11"
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 # Unpacks the DB-IP databases (.mmdb.gz). Pure Rust (miniz_oxide); MIT or Apache-2.0.
 flate2 = "1"
+# Times TLS set-up on its own for web response checks. Already used by ureq;
+# on Windows it is the system's own TLS (SChannel).
+native-tls = "0.2"
 
 [lints]
 workspace = true

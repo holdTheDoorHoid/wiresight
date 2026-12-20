@@ -10,6 +10,10 @@
 //! - [`dns`]: DNS packets built and parsed here, and the resolver
 //!   benchmark.
 //! - [`speed`]: HTTPS download and upload test with latency under load.
+//! - [`web`]: web response times split into lookup, connect, TLS, wait
+//!   and transfer.
+//! - [`dashboard`]: per-target series, percentiles and summaries for a
+//!   chosen period, for the dashboard charts.
 //! - [`history`]: results on disk, append-only with retention and a size
 //!   cap.
 //! - [`analysis`]: averages, plan share, congestion heatmaps and dips,
@@ -19,6 +23,7 @@
 
 pub mod analysis;
 mod config;
+pub mod dashboard;
 pub mod dns;
 pub mod history;
 pub mod probe;
@@ -29,14 +34,15 @@ mod service;
 pub mod speed;
 pub mod stats;
 pub mod time;
+pub mod web;
 
 pub use config::{
-    ActiveHours, Config, DnsConfig, LatencyConfig, PathConfig, Plan, Resolver, SpeedConfig,
-    SpeedServer, Target, TargetKind,
+    ActiveHours, Config, DnsConfig, LatencyConfig, Level, PathConfig, Plan, Resolver, SpeedConfig,
+    SpeedServer, Target, TargetKind, Thresholds, WebConfig, WebTarget,
 };
 pub use history::{
     DnsRecord, Hop, HopRole, LatencyRecord, PathRecord, Record, ResolverResult, Role, SpeedRecord,
-    TargetResult, Test,
+    TargetResult, Test, WebResult,
 };
 pub use schedule::{SkipReason, TestKind};
 pub use service::{EventEntry, Live, NextRun, Progress, QualityEvent, Service, Status, TestPlan};

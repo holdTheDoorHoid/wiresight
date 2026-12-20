@@ -4,6 +4,7 @@ pub mod alerts;
 pub mod connections;
 pub mod firewall;
 pub mod internet;
+pub mod internet_charts;
 pub mod network;
 pub mod overview;
 pub mod processes;

@@ -104,7 +104,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 14] = [
+const TOUR: [(&str, View, Option<Section>); 15] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -113,6 +113,7 @@ const TOUR: [(&str, View, Option<Section>); 14] = [
     ("firewall", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("internet-dashboard", View::Internet, None),
     ("settings", View::Settings, Some(Section::Display)),
     ("settings-alerts", View::Settings, Some(Section::Alerts)),
     ("settings-firewall", View::Settings, Some(Section::Firewall)),
@@ -343,6 +344,11 @@ impl App {
             self.view = view;
             if let Some(section) = section {
                 self.settings_section = section;
+            }
+            if name == "internet-dashboard" {
+                self.internet_page.show_dashboard();
+            } else if view == View::Internet {
+                self.internet_page.show_summary();
             }
             // Show the detail panel on the two views that have one.
             self.selected = matches!(view, View::Processes | View::Connections)
