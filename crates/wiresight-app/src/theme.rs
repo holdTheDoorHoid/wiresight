@@ -129,8 +129,6 @@ pub const POPUP: Color32 = Color32::from_rgb(77, 67, 147);
 /// Glyphs from Segoe MDL2 Assets, the icon font that ships with Windows.
 pub mod icon {
     pub const OVERVIEW: &str = "\u{E80F}";
-    pub const PROCESSES: &str = "\u{E71D}";
-    pub const CONNECTIONS: &str = "\u{E774}";
     pub const ALERTS: &str = "\u{E7BA}";
     pub const SETTINGS: &str = "\u{E713}";
     pub const SEARCH: &str = "\u{E721}";
@@ -143,7 +141,6 @@ pub mod icon {
     pub const FIREWALL: &str = "\u{EA18}";
     pub const NETWORK: &str = "\u{E968}";
     pub const INTERNET: &str = "\u{EC4A}";
-    pub const REPORTS: &str = "\u{E9F9}";
     pub const SORT_ASCENDING: &str = "\u{E96D}";
     pub const SORT_DESCENDING: &str = "\u{E96E}";
     pub const PAUSE: &str = "\u{E769}";

@@ -32,6 +32,8 @@ pub(crate) enum Tab {
     #[default]
     Activity,
     Signs,
+    /// Weekly and monthly reports.
+    Reports,
 }
 
 /// Alert state kept by the app.
@@ -1038,7 +1040,12 @@ impl App {
                 plural(n)
             ),
         };
-        self.header(ui, "Alerts", &subtitle, false);
+        let subtitle = if self.alert_state.tab == Tab::Reports {
+            "A week or a month at a glance, from what is kept on this PC".to_owned()
+        } else {
+            subtitle
+        };
+        self.header(ui, "Alerts & Reports", &subtitle, false);
 
         ui.horizontal(|ui| {
             let tab = &mut self.alert_state.tab;
@@ -1048,6 +1055,7 @@ impl App {
                 Tab::Signs,
                 format!("Warning signs ({})", flagged.len()),
             );
+            ui.selectable_value(tab, Tab::Reports, "Reports");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui.button("Alert rules…").clicked() {
                     self.settings_section = crate::views::settings::Section::Alerts;
@@ -1061,6 +1069,7 @@ impl App {
         match self.alert_state.tab {
             Tab::Activity => self.alert_activity(ui),
             Tab::Signs => self.warning_signs(ui, &flagged),
+            Tab::Reports => self.reports(ui),
         }
     }
 

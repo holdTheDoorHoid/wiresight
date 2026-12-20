@@ -20,3 +20,4 @@ pub mod shell;
 pub mod system;
 pub mod table;
 pub mod traffic;
+pub mod usage;

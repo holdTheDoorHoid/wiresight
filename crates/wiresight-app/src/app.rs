@@ -26,42 +26,35 @@ const USAGE_EVERY: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Overview,
+    /// Traffic, connections and processes: what uses the network.
+    Usage,
+    /// Alerts, warning signs and reports.
     Alerts,
-    Traffic,
-    Connections,
-    Processes,
     Firewall,
     Network,
     Internet,
-    Reports,
     Settings,
 }
 
 impl View {
-    const ALL: [View; 10] = [
+    const ALL: [View; 7] = [
         View::Overview,
+        View::Usage,
         View::Alerts,
-        View::Traffic,
-        View::Connections,
-        View::Processes,
         View::Firewall,
         View::Network,
         View::Internet,
-        View::Reports,
         View::Settings,
     ];
 
     fn label(self) -> &'static str {
         match self {
             View::Overview => "Overview",
-            View::Traffic => "Traffic",
-            View::Processes => "Processes",
-            View::Connections => "Connections",
-            View::Alerts => "Alerts",
+            View::Usage => "Usage",
+            View::Alerts => "Alerts & Reports",
             View::Firewall => "Firewall",
             View::Network => "Network",
             View::Internet => "Internet",
-            View::Reports => "Reports",
             View::Settings => "Settings",
         }
     }
@@ -69,14 +62,11 @@ impl View {
     fn icon(self) -> &'static str {
         match self {
             View::Overview => icon::OVERVIEW,
-            View::Traffic => icon::TRAFFIC,
-            View::Processes => icon::PROCESSES,
-            View::Connections => icon::CONNECTIONS,
+            View::Usage => icon::TRAFFIC,
             View::Alerts => icon::ALERTS,
             View::Firewall => icon::FIREWALL,
             View::Network => icon::NETWORK,
             View::Internet => icon::INTERNET,
-            View::Reports => icon::REPORTS,
             View::Settings => icon::SETTINGS,
         }
     }
@@ -108,14 +98,15 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 26] = [
+const TOUR: [(&str, View, Option<Section>); 27] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
-    ("traffic", View::Traffic, None),
-    ("connections", View::Connections, None),
-    ("connections-map", View::Connections, None),
-    ("processes", View::Processes, None),
-    ("processes-system", View::Processes, None),
+    ("usage", View::Usage, None),
+    ("usage-open", View::Usage, None),
+    ("connections", View::Usage, None),
+    ("connections-map", View::Usage, None),
+    ("processes", View::Usage, None),
+    ("processes-system", View::Usage, None),
     ("firewall", View::Firewall, None),
     ("firewall-threats", View::Firewall, None),
     ("firewall-decisions", View::Firewall, None),
@@ -124,7 +115,7 @@ const TOUR: [(&str, View, Option<Section>); 26] = [
     ("internet-dashboard", View::Internet, None),
     ("internet-dnscheck", View::Internet, None),
     ("internet-providers", View::Internet, None),
-    ("reports", View::Reports, None),
+    ("reports", View::Alerts, None),
     ("settings-general", View::Settings, Some(Section::General)),
     ("settings", View::Settings, Some(Section::Display)),
     ("settings-dataplan", View::Settings, Some(Section::DataPlan)),
@@ -435,8 +426,14 @@ impl App {
             if let Some(section) = section {
                 self.settings_section = section;
             }
-            // Show the detail panel on the two views that have one.
-            self.selected = matches!(view, View::Processes | View::Connections)
+            // Show the detail panel on the Usage parts that have one.
+            self.usage_page.tab = crate::views::traffic::UsageTab::for_tour(name);
+            self.alert_state.tab = if name == "reports" {
+                crate::views::alerts::Tab::Reports
+            } else {
+                crate::views::alerts::Tab::Activity
+            };
+            self.selected = matches!(name, "processes" | "connections" | "usage-open")
                 .then(|| {
                     let flagged = self
                         .snapshot
@@ -452,6 +449,9 @@ impl App {
                 })
                 .flatten();
             crate::views::system::tour_step(ctx, name, &mut self.selected);
+            if name == "usage-open" {
+                self.usage_page.open_busiest(&self.snapshot);
+            }
             if view == View::Network {
                 App::tour_network(&mut self.network_page);
             }
@@ -491,8 +491,14 @@ impl App {
 
     /// Jump to a process's details from another view.
     pub(crate) fn show_process(&mut self, pid: u32) {
+        use crate::views::traffic::UsageTab;
         self.selected = Some(pid);
-        self.view = View::Processes;
+        self.view = View::Usage;
+        // Stay on a part of the page that has the detail panel.
+        let live = self.history_page.tab == crate::views::history::ConnTab::Live;
+        if self.usage_page.tab == UsageTab::Connections && !live {
+            self.usage_page.tab = UsageTab::Programs;
+        }
         self.search.clear();
     }
 
@@ -690,6 +696,12 @@ impl App {
 
     /// Title row shared by every view, with an optional search box.
     pub(crate) fn header(&mut self, ui: &mut Ui, title: &str, subtitle: &str, searchable: bool) {
+        // The parts of the Usage page share its title.
+        let title = if self.view == View::Usage {
+            "Usage"
+        } else {
+            title
+        };
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -716,6 +728,10 @@ impl App {
                 });
             }
         });
+        if self.view == View::Usage {
+            ui.add_space(8.0);
+            self.usage_switch(ui);
+        }
         ui.add_space(14.0);
     }
 
@@ -798,11 +814,14 @@ impl eframe::App for App {
             )
             .show(ui, |ui| self.nav(ui));
 
-        let detail_views = match self.view {
-            View::Processes => true,
-            View::Connections => self.history_page.tab == crate::views::history::ConnTab::Live,
-            _ => false,
-        };
+        let detail_views = self.view == View::Usage
+            && match self.usage_page.tab {
+                crate::views::traffic::UsageTab::Programs
+                | crate::views::traffic::UsageTab::Processes => true,
+                crate::views::traffic::UsageTab::Connections => {
+                    self.history_page.tab == crate::views::history::ConnTab::Live
+                }
+            };
         if let Some(pid) = self.selected.filter(|_| detail_views) {
             egui::Panel::right("detail")
                 .exact_size(384.0)
@@ -820,13 +839,10 @@ impl eframe::App for App {
             )
             .show(ui, |ui| match self.view {
                 View::Overview => self.overview(ui),
-                View::Traffic => self.traffic(ui),
+                View::Usage => self.usage_view(ui),
                 View::Firewall => self.firewall(ui),
                 View::Network => self.network(ui),
                 View::Internet => self.internet(ui),
-                View::Reports => self.reports(ui),
-                View::Processes => self.processes(ui),
-                View::Connections => self.connections(ui),
                 View::Alerts => self.alerts(ui),
                 View::Settings => self.settings(ui),
             });

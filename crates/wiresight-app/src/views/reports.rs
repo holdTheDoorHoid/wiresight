@@ -118,12 +118,6 @@ impl App {
             .period
             .unwrap_or_else(|| Period::containing(kind, now));
         self.reports_tick(&ui.ctx().clone(), period, false);
-        self.header(
-            ui,
-            "Reports",
-            "A week or a month at a glance, from what is kept on this PC",
-            false,
-        );
 
         let has_icons = self.has_icons;
         let mut refresh = false;

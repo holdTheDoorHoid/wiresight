@@ -480,7 +480,7 @@ impl App {
         }
         ui.add(
             egui::Label::new(widgets::small(format!(
-                "{} The buttons on the Traffic page's chart switch styles for the moment; \
+                "{} The buttons on the Usage page's chart switch styles for the moment; \
                  this is the one it starts with.",
                 self.prefs.traffic_chart.explain()
             )))

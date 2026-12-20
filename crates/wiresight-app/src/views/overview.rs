@@ -134,7 +134,12 @@ impl App {
         match open {
             Some(Open::Process(pid)) => self.show_process(pid),
             Some(Open::Program(key)) => self.show_program(&key),
-            Some(Open::View(view)) => self.view = view,
+            Some(Open::View(view)) => {
+                if view == View::Usage {
+                    self.usage_page.tab = crate::views::traffic::UsageTab::Programs;
+                }
+                self.view = view;
+            }
             None => {}
         }
     }
@@ -320,15 +325,15 @@ impl App {
         };
         match kind {
             Card::TopNow => {
-                let all = title(ui, "Using the connection now", Some("Traffic"));
+                let all = title(ui, "Using the connection now", Some("Usage"));
                 if !measuring {
                     not_measured(ui, restart);
-                    return all.then_some(Open::View(View::Traffic));
+                    return all.then_some(Open::View(View::Usage));
                 }
                 if let Some(pid) = now_list(ui, &top_now(snapshot, prefs.group_by_program), rows) {
                     return Some(Open::Process(pid));
                 }
-                all.then_some(Open::View(View::Traffic))
+                all.then_some(Open::View(View::Usage))
             }
             Card::TopOverTime => {
                 let mut open = None;
@@ -439,7 +444,7 @@ impl App {
                         });
                     });
                 }
-                all.then_some(Open::View(View::Traffic))
+                all.then_some(Open::View(View::Usage))
             }
             Card::OpenPorts => {
                 title(ui, "Ports open to the network", None);

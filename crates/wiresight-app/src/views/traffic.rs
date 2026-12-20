@@ -41,9 +41,64 @@ enum Span {
 /// Rows worked out for a key, and when.
 type Cached<K, R> = (K, Instant, Arc<Vec<R>>);
 
-/// State of the usage card on the Traffic page.
+/// The parts of the Usage page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum UsageTab {
+    /// One chart and one list of programs, each opening to its
+    /// connections.
+    #[default]
+    Programs,
+    /// Every connection: live, kept history, and the map.
+    Connections,
+    /// Every running process, and the PC's processor and memory.
+    Processes,
+}
+
+impl UsageTab {
+    pub const ALL: [UsageTab; 3] = [
+        UsageTab::Programs,
+        UsageTab::Connections,
+        UsageTab::Processes,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            UsageTab::Programs => "Programs",
+            UsageTab::Connections => "All connections",
+            UsageTab::Processes => "All processes",
+        }
+    }
+
+    pub fn describe(self) -> &'static str {
+        match self {
+            UsageTab::Programs => {
+                "Which programs use the network over time. Click one to see who it talks to."
+            }
+            UsageTab::Connections => "Every connection, one per row, with a kept history and map",
+            UsageTab::Processes => "Every running process, and processor and memory use",
+        }
+    }
+
+    /// The part shown by a screenshot tour step.
+    pub fn for_tour(name: &str) -> UsageTab {
+        match name {
+            "connections" | "connections-map" => UsageTab::Connections,
+            "processes" | "processes-system" => UsageTab::Processes,
+            _ => UsageTab::Programs,
+        }
+    }
+}
+
+/// State of the Usage page.
 #[derive(Debug, Default)]
 pub(crate) struct UsagePage {
+    pub tab: UsageTab,
+    /// Programs opened in the list to show their connections, by usage
+    /// key.
+    pub open: std::collections::HashSet<String>,
+    pub list_sort: crate::views::usage::ListSort,
+    /// Scroll the program list into view once; set by the screenshot tour.
+    pub scroll_to_list: bool,
     pub breakdown: Breakdown,
     pub reach: ReachFilter,
     /// A calendar day, week or month instead of a recent window.
@@ -439,12 +494,7 @@ impl App {
         let usage = self.usage_rows();
         let phrase = self.usage_phrase();
         let needle = self.search.trim().to_lowercase();
-        self.header(
-            ui,
-            "Traffic",
-            "Which programs use your connection, now and over time",
-            true,
-        );
+        self.header(ui, "Usage", UsageTab::Programs.describe(), true);
 
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
@@ -511,55 +561,18 @@ impl App {
                 });
                 ui.add_space(8.0);
 
-                let mut open = None;
-                ui.columns(2, |columns| {
-                    card(&mut columns[0], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(widgets::strong("Using the connection now").size(16.0));
-                        ui.label(widgets::small("Per program, this moment"));
-                        ui.add_space(4.0);
-                        if let Some(pid) = now_list(ui, &top_now(&snapshot, true), 8) {
-                            open = Some(pid);
-                        }
-                    });
-                    card(&mut columns[1], |ui| {
-                        ui.set_min_width(ui.available_width());
-                        ui.label(widgets::strong("How to read the patterns").size(16.0));
-                        ui.add_space(4.0);
-                        for pattern in [
-                            wiresight_collect::Pattern::Sustained,
-                            wiresight_collect::Pattern::Intermittent,
-                            wiresight_collect::Pattern::Spiky,
-                            wiresight_collect::Pattern::Quiet,
-                        ] {
-                            ui.horizontal_top(|ui| {
-                                ui.allocate_ui_with_layout(
-                                    Vec2::new(96.0, 18.0),
-                                    Layout::left_to_right(Align::Min),
-                                    |ui| {
-                                        ui.set_min_width(96.0);
-                                        ui.label(
-                                            RichText::new(pattern.label())
-                                                .color(widgets::pattern_color(pattern))
-                                                .family(theme::semibold()),
-                                        );
-                                    },
-                                );
-                                ui.add(egui::Label::new(widgets::small(pattern.explain())).wrap());
-                            });
-                        }
-                    });
-                });
-                if let Some(pid) = open {
-                    self.show_process(pid);
-                }
-                ui.add_space(8.0);
-
                 self.usage_table(ui, &usage, &needle, measuring);
                 ui.add_space(8.0);
-                self.remote_hosts(ui, &snapshot, &needle);
-                ui.add_space(8.0);
-                adapters(ui, &snapshot);
+                egui::CollapsingHeader::new(
+                    widgets::strong("More: who this PC talks to now, and network adapters")
+                        .size(15.0),
+                )
+                .id_salt("usage-more")
+                .show(ui, |ui| {
+                    self.remote_hosts(ui, &snapshot, &needle);
+                    ui.add_space(8.0);
+                    adapters(ui, &snapshot);
+                });
             });
     }
 
@@ -585,6 +598,12 @@ impl App {
             .unwrap_or(self.prefs.traffic_chart);
         let mut style = shown_style;
         let mut picked = self.usage_page.picked;
+        let snapshot = self.snapshot.clone();
+        let intel = self.remote_page.intel.clone();
+        let mut list_open = std::mem::take(&mut self.usage_page.open);
+        let mut list_sort = self.usage_page.list_sort;
+        let mut list_action = None;
+        let mut scroll_to_list = self.usage_page.scroll_to_list;
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -730,6 +749,22 @@ impl App {
                  Traffic)."
             )));
             ui.add_space(6.0);
+            if groups.is_none() {
+                if std::mem::take(&mut scroll_to_list) {
+                    ui.scroll_to_cursor(Some(Align::TOP));
+                }
+                list_action = crate::views::usage::program_list(
+                    ui,
+                    usage,
+                    &snapshot,
+                    &intel,
+                    needle,
+                    &mut list_open,
+                    &mut list_sort,
+                    measuring,
+                );
+                return;
+            }
             if !measuring && usage.is_empty() && groups.as_ref().is_none_or(|g| g.is_empty()) {
                 ui.label(widgets::muted(
                     "Nothing recorded yet. History starts once traffic is being measured.",
@@ -830,6 +865,12 @@ impl App {
                 )));
             }
         });
+        self.usage_page.open = list_open;
+        self.usage_page.list_sort = list_sort;
+        self.usage_page.scroll_to_list = scroll_to_list;
+        if let Some(action) = list_action {
+            self.list_action(action);
+        }
         // A picked stretch belongs to the span it was picked in.
         if window != self.prefs.traffic_window || period != self.usage_page.period {
             picked = None;

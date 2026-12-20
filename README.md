@@ -18,8 +18,15 @@ cloud service behind it.
   connection now, the biggest users over time, what needs attention, most
   connected programs, top remote hosts, ports open to the network, and
   network adapters.
-- **Traffic** – per-program download and upload, now and over 5 minutes to 7
-  days, with a pattern for each program: *sustained* (a steady hog),
+The window has six tabs: Overview, Usage, Alerts & Reports, Firewall,
+Network and Internet, plus Settings.
+
+- **Usage** – one chart and one list of programs. Click a program to open it
+  and see who it talks to now: address or host name, country, network, port
+  and traffic, with buttons for the program's details or its rows in *All
+  connections*. *All connections* and *All processes* on the same page hold
+  the full tables described below. The list shows per-program download and
+  upload, now and over 5 minutes to 7 days, with a pattern for each program: *sustained* (a steady hog),
   *intermittent*, *spiky* (short bursts) or *quiet*. Also average and peak
   rate, share of all traffic, a trend chart, every remote address this PC
   talks to with its traffic, and per-adapter totals.
@@ -34,26 +41,26 @@ cloud service behind it.
   alerts show as dots on the time line, idle stretches are shaded, and
   *Save picture* saves it to Pictures. Choose graph colours, and bytes or
   bits per second.
-- **Reports** – a week or a month at a glance: data per day, top programs,
+- **Reports** – under Alerts & Reports: a week or a month at a glance: data per day, top programs,
   hosts and countries, programs online for the first time, alerts, firewall
   blocks, internet outages and new devices. *Save as HTML* writes a single
   self-contained page.
 - **Data plan** – an allowance per day, week or month, with warnings at the
   percentages you choose.
-- **Processes** – every running process, with columns you pick: publisher,
+- **All processes** – under Usage: every running process, with columns you pick: publisher,
   CPU, memory, private bytes, threads, handles, disk read and write,
   download and upload rate, totals, connections, open ports, sockets, user,
   session, running time, hosted services, path and VirusTotal result. Click
   any heading to sort; right-click a row to copy or check it; *Copy as CSV*
   exports what is shown. GPU use and GPU memory per program are columns too.
-- **System** – a tab on the Processes page with each processor core, memory
+- **System** – a tab under Usage › All processes with each processor core, memory
   commit and the memory breakdown, disk activity and queues, and every
   graphics engine.
 - **Process detail** – program file, Authenticode signature (embedded or
   Windows catalog), parent process, user, disk activity, traffic now and over
   time, hosted Windows services, SHA-256 fingerprint, and every socket the
   process holds.
-- **Connections** – every TCP and UDP socket, with columns you pick: program,
+- **All connections** – under Usage: every TCP and UDP socket, with columns you pick: program,
   PID, protocol, state, local and remote address and port, host name, reach
   (this PC, local network or internet), traffic rate and totals, age, hosted
   services, publisher and path. New connections are highlighted.
@@ -160,7 +167,7 @@ cloud service behind it.
   - *Threat lists* (off until you turn one on): Spamhaus DROP, abuse.ch
     Feodo Tracker, CINS Army, blocklist.de and StevenBlack's hosts list.
     Connections to listed addresses or names are marked in a *Threat list*
-    column on the Connections page, can raise an alert, and (for address
+    column under Usage › All connections, can raise an alert, and (for address
     lists) can be blocked by the firewall. *Your own list* works the same
     way from a text file on this PC: addresses, networks, host names,
     countries and AS numbers, with `#` comments; nothing is downloaded.

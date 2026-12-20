@@ -105,7 +105,7 @@ impl App {
                 "Threat lists",
                 "Lists of addresses that security groups have seen attacking computers, \
                  spreading spam or controlling malware. Turn on the lists you want: Wiresight \
-                 marks connections to listed addresses on the Connections page, can alert you, \
+                 marks connections to listed addresses under Usage › All connections, can alert you, \
                  and can block them.",
             );
             wrap(
