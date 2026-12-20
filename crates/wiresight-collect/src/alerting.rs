@@ -105,10 +105,14 @@ pub enum ExternalKind {
     /// One address flooded, scanned or kept trying to log in to this PC
     /// (auto-block).
     InboundAbuse,
+    /// The router opened a new port to the internet (UPnP).
+    RouterPortMapping,
+    /// A risky service was found on a device on the network.
+    RiskyService,
 }
 
 impl ExternalKind {
-    pub const ALL: [ExternalKind; 22] = [
+    pub const ALL: [ExternalKind; 24] = [
         ExternalKind::FirewallBlocked,
         ExternalKind::FirewallNewProgram,
         ExternalKind::NewDevice,
@@ -131,6 +135,8 @@ impl ExternalKind {
         ExternalKind::WhileAway,
         ExternalKind::DataPlan,
         ExternalKind::InboundAbuse,
+        ExternalKind::RouterPortMapping,
+        ExternalKind::RiskyService,
     ];
 
     pub fn label(self) -> &'static str {
@@ -157,6 +163,8 @@ impl ExternalKind {
             ExternalKind::WhileAway => "Summary of what happened while you were away",
             ExternalKind::DataPlan => "Data plan limit",
             ExternalKind::InboundAbuse => "An address floods, scans or keeps trying to log in",
+            ExternalKind::RouterPortMapping => "The router opens a port to the internet",
+            ExternalKind::RiskyService => "A risky service is found on a device",
         }
     }
 }
@@ -905,6 +913,24 @@ impl Config {
                     Severity::Alert,
                     Trigger::External {
                         kind: ExternalKind::InboundAbuse,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    40,
+                    "Router opened a port to the internet",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::RouterPortMapping,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    41,
+                    "Risky service on a device",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::RiskyService,
                     },
                     popup,
                 ),
@@ -1857,6 +1883,8 @@ mod tests {
             ExternalKind::DeviceOnlineOffline,
             ExternalKind::WhileAway,
             ExternalKind::DataPlan,
+            ExternalKind::RouterPortMapping,
+            ExternalKind::RiskyService,
         ] {
             let rule = old
                 .rules

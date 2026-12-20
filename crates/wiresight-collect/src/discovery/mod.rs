@@ -16,6 +16,7 @@ pub mod audit;
 pub mod banner;
 pub mod classify;
 mod engine;
+pub mod guard;
 pub mod identity;
 mod inflight;
 pub mod ipv6;
@@ -40,6 +41,7 @@ use serde::{Deserialize, Serialize};
 pub use audit::{Exposure, ListeningPort, Risk, audit};
 pub use classify::{Confidence, DeviceKind, Guess};
 pub use engine::{DeviceView, Discovery, LocalNetwork, NetworkView, ProgressView};
+pub use guard::{Guard, GuardConfig, GuardEvent, GuardView};
 pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targets};
 pub use oui::OuiSource;
 pub use passive::{ListenConfig, ListenStatus};
@@ -152,6 +154,9 @@ pub struct Config {
     pub listen: ListenConfig,
     /// Device names, what devices announce, and private addresses.
     pub identity: identity::IdentityConfig,
+    /// Router ports open to the internet, ping monitor, risky services
+    /// and Wake-on-LAN.
+    pub guard: guard::GuardConfig,
 }
 
 impl Default for Config {
@@ -188,6 +193,7 @@ impl Default for Config {
             engine: ScanEngine::default(),
             listen: ListenConfig::default(),
             identity: identity::IdentityConfig::default(),
+            guard: guard::GuardConfig::default(),
         }
     }
 }

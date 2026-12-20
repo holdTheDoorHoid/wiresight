@@ -1,6 +1,7 @@
 //! Network: devices on the local network, and an audit of open ports on this
 //! PC and on those devices.
 
+mod guard;
 mod identity;
 
 use std::cmp::Ordering;
@@ -156,10 +157,13 @@ pub(crate) struct Page {
     changes_device: Option<String>,
     /// The Changes tab also lists devices coming online and going offline.
     comings_and_goings: bool,
+    /// Router ports, ping monitor, risky services and Wake-on-LAN.
+    guard: guard::GuardPage,
 }
 
 impl Page {
     pub(crate) fn new(ctx: &egui::Context, prefs: &crate::prefs::Prefs) -> Self {
+        let guard = guard::GuardPage::new(ctx, prefs);
         let config = prefs.discovery.clone();
         let ctx = ctx.clone();
         let (discovery, start_error) = match Discovery::spawn(config.clone(), move || {
@@ -186,6 +190,7 @@ impl Page {
             presence_days: 1,
             changes_device: None,
             comings_and_goings: false,
+            guard,
         }
     }
 }
@@ -719,6 +724,7 @@ impl App {
             }
         }
 
+        self.guard_cards(ui, view);
         self.target_scan(ui, view);
 
         let needle = self.search.trim().to_lowercase();
@@ -1065,9 +1071,11 @@ impl App {
                     if ui
                         .checkbox(&mut watched, "Watch this device")
                         .on_hover_text(
-                            "Alert when it has been offline for 10 minutes, and when it comes \
-                             back. The alert rule \u{201c}Watched device online or offline\u{201d} \
-                             decides how.",
+                            "Alert when it has been offline for a while, and when it comes \
+                             back. With the ping monitor on, it is also pinged regularly to \
+                             chart its response time and uptime below, and its alerts come \
+                             from those pings. The alert rule \u{201c}Watched device online or \
+                             offline\u{201d} decides how.",
                         )
                         .changed()
                     {
@@ -1078,6 +1086,7 @@ impl App {
 
                 self.presence_section(ui, view, entry, now);
                 ui.add_space(10.0);
+                self.guard_detail(ui, view, entry, now);
 
                 widgets::caption(ui, "Identity");
                 egui::Grid::new("device-facts")
@@ -1881,6 +1890,7 @@ impl App {
             config.auto != AutoMode::Off,
         );
         identity::identity_settings(ui, &mut config.identity);
+        guard::guard_settings(ui, &mut config.guard);
 
         sub(ui, "Scan intensity");
         for intensity in Intensity::ALL {
@@ -2109,6 +2119,7 @@ impl App {
     /// Runs every frame, whichever page is shown: collect background
     /// results, apply changed preferences, raise alerts.
     pub(crate) fn network_tick(&mut self, ctx: &egui::Context) {
+        self.guard_tick();
         self.watch_devices(false);
         let Some(discovery) = &self.network_page.discovery else {
             return;
@@ -2180,12 +2191,17 @@ impl App {
             return;
         }
         monitor.devices_checked = Some(std::time::Instant::now());
+        // Devices the ping monitor already reports on are left to it.
+        let pinged = self
+            .network_page
+            .guard
+            .pinged_alerting(&self.prefs.discovery.guard);
         let devices: Vec<DeviceNow> = self
             .network_page
             .view
             .devices
             .iter()
-            .filter(|d| watched.contains(&d.device.key))
+            .filter(|d| watched.contains(&d.device.key) && !pinged.contains(&d.device.key))
             .map(|d| DeviceNow {
                 key: d.device.key.clone(),
                 name: watch_name(d),

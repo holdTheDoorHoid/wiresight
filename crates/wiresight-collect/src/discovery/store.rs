@@ -478,6 +478,8 @@ pub enum EventKind {
     PortClosed { ip: IpAddr, port: u16 },
     /// A device moved to another IP address.
     AddressChanged { old: IpAddr, new: IpAddr },
+    /// Router port forwards, watched devices' pings and risky services.
+    Guard(super::guard::GuardEvent),
 }
 
 /// A change on the network, for the device history and for alerts.
@@ -505,6 +507,7 @@ impl Event {
                 Some(Severity::Warning)
             }
             EventKind::PortClosed { .. } | EventKind::AddressChanged { .. } => None,
+            EventKind::Guard(e) => e.severity(),
         }
     }
 
@@ -541,6 +544,7 @@ impl Event {
             EventKind::PortOpened { ip, port } => format!("Port {port} newly open on {ip}"),
             EventKind::PortClosed { ip, port } => format!("Port {port} closed on {ip}"),
             EventKind::AddressChanged { old, new } => format!("Device moved from {old} to {new}"),
+            EventKind::Guard(e) => e.title(),
         }
     }
 
@@ -593,6 +597,7 @@ impl Event {
             EventKind::AddressChanged { .. } => {
                 "The network gave this device a different address, which is routine.".to_owned()
             }
+            EventKind::Guard(e) => e.detail(),
         }
     }
 }
@@ -680,6 +685,15 @@ impl Store {
             self.events.pop_front();
         }
         out.push(event);
+    }
+
+    /// Keep events noticed elsewhere (the guard) in the history.
+    pub fn record(&mut self, at: u64, events: Vec<(Option<String>, EventKind)>) -> Vec<Event> {
+        let mut out = Vec::new();
+        for (device, kind) in events.into_iter().take(MAX_EVENTS) {
+            self.push_event(at, device, kind, &mut out);
+        }
+        out
     }
 
     /// True (and remembered) unless the same warning was raised recently.
