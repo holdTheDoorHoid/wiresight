@@ -108,11 +108,12 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 18] = [
+const TOUR: [(&str, View, Option<Section>); 19] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
     ("connections", View::Connections, None),
+    ("connections-map", View::Connections, None),
     ("processes", View::Processes, None),
     ("processes-system", View::Processes, None),
     ("firewall", View::Firewall, None),
@@ -166,6 +167,7 @@ pub struct App {
     pub(crate) history_page: crate::views::history::Page,
     pub(crate) usage_page: crate::views::traffic::UsagePage,
     pub(crate) reports_page: crate::views::reports::Page,
+    pub(crate) map_page: crate::views::map::Page,
     started: Instant,
     tour: Option<Tour>,
 }
@@ -199,6 +201,7 @@ impl App {
             history_page: Default::default(),
             usage_page: Default::default(),
             reports_page: Default::default(),
+            map_page: Default::default(),
             collector,
             snapshot,
             view: View::Overview,
@@ -427,6 +430,11 @@ impl App {
                 })
                 .flatten();
             crate::views::system::tour_step(ctx, name, &mut self.selected);
+            self.history_page.tab = if name == "connections-map" {
+                crate::views::history::ConnTab::Map
+            } else {
+                crate::views::history::ConnTab::Live
+            };
             tour.shown = true;
             tour.next_at = now + 1.5;
             return;
@@ -761,7 +769,7 @@ impl eframe::App for App {
 
         let detail_views = match self.view {
             View::Processes => true,
-            View::Connections => self.history_page.tab != crate::views::history::ConnTab::History,
+            View::Connections => self.history_page.tab == crate::views::history::ConnTab::Live,
             _ => false,
         };
         if let Some(pid) = self.selected.filter(|_| detail_views) {

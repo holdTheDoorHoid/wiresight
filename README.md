@@ -54,6 +54,11 @@ cloud service behind it.
   services, publisher and path. New connections are highlighted.
   The *History* tab keeps every connection for 30 days (adjustable) and can
   be searched by date, program, host, address, port or country.
+  The *Map* tab shows where connections go: countries shaded by traffic, a
+  dot per city, now or over the last day or week. Click a country for its
+  hosts and programs, or to make a rule blocking it. Country outlines are
+  Natural Earth's (public domain) and built in; placing addresses needs the
+  optional address databases.
 - **Tray and mini viewer** – a notification-area icon with Open, Snooze,
   Incognito, Mini viewer and Quit; closing the window can keep Wiresight
   running there, and it can start when you sign in to Windows (`--background`

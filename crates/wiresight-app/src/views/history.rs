@@ -32,6 +32,8 @@ pub(crate) enum ConnTab {
     #[default]
     Live,
     History,
+    /// Connections on a world map.
+    Map,
 }
 
 /// The time span searched.

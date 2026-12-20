@@ -283,6 +283,17 @@ impl App {
             self.connection_history(ui);
             return;
         }
+        if self.history_page.tab == ConnTab::Map {
+            self.header(
+                ui,
+                "Connections",
+                "Where this PC's internet connections go",
+                false,
+            );
+            self.connection_tabs(ui);
+            self.connection_map(ui);
+            return;
+        }
         self.live_connections(ui);
     }
 
@@ -292,6 +303,7 @@ impl App {
             let tab = &mut self.history_page.tab;
             ui.selectable_value(tab, ConnTab::Live, "Live");
             ui.selectable_value(tab, ConnTab::History, "History");
+            ui.selectable_value(tab, ConnTab::Map, "Map");
         });
         ui.add_space(6.0);
     }

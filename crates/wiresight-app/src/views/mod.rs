@@ -6,6 +6,7 @@ pub mod dataplan;
 pub mod firewall;
 pub mod history;
 pub mod internet;
+pub mod map;
 pub mod network;
 pub mod overview;
 pub mod popups;

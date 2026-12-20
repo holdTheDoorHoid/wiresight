@@ -34,7 +34,7 @@ Status key:
 | Usage: local, internet or both filter (Free) | Built | |
 | Usage: day, week or month picker (Free) | Built | |
 | Export usage as CSV (Premium) | Have | |
-| Interactive world map (Premium) | Partial | Countries table and connection lines need map outlines; see "Open questions". |
+| Interactive world map (Premium) | Built | Connections › Map: countries shaded by traffic, a dot per city, zoom and drag, now or the last day or week; click a country for its hosts and programs, or to block it. Outlines from Natural Earth (public domain), built in. Placing addresses needs the address databases. |
 | Bytes or bits per second (Free) | Built | |
 | Host lookup ("search online") (Free) | Have | Built in: address databases and RDAP, without sending to a third-party site. |
 | Country flags on hosts (Free) | Partial | Country codes; Windows' fonts do not draw flag emoji. |
@@ -128,8 +128,5 @@ Status key:
 
 ## Open questions
 
-- **World map**: drawing country outlines needs map data. Natural Earth's
-  public-domain outlines would do, at about 100 KB; adding them needs a
-  one-off download during development.
 - **Blocking by name (ads, trackers)**: needs a local DNS resolver, which is
   a large and security-sensitive piece. Worth its own design.
