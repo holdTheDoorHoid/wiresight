@@ -194,7 +194,15 @@ cloud service behind it.
   answers); and download and upload speed with a bufferbloat grade. The
   history shows averages, how often you get your plan's speed, a weekday ×
   hour heatmap of slow times, and outages split into home network, provider
-  or DNS problems. Off until you turn it on, with interval, active hours,
+  or DNS problems. Optional web response checks time chosen pages, split
+  into name lookup, connect, TLS, waiting and download. A Dashboard tab
+  (styled after ISP-Checker's Grafana board) shows gauges for delay,
+  jitter (standard deviation) and loss, threshold-coloured speed tiles, a
+  delay line per target, loss as the 95th percentile per window with
+  green, amber and red bands, stacked speed-test bars, web response
+  breakdowns and min / average / max / 95% summaries for 6 hours to 30
+  days; the amber and red levels are set in Settings and also drive the
+  delay and loss alerts. Off until you turn it on, with interval, active hours,
   data budget and "wait while the PC is busy" settings. The DNS benchmark
   compares every public resolver DNSPerf ranks that works without an account.
   On request, a **DNS check** (using dnscheck.tools' public test server) shows
@@ -236,9 +244,10 @@ works and the app offers to restart as administrator.
     one from `data.iana.org`.
   - Internet tests: pings and DNS queries to the servers listed in Settings,
     and speed tests to `speed.cloudflare.com` or a server you choose, within
-    a monthly data budget. The DNS check (test names under `dnscheck.tools`)
-    and the DNS providers test (queries to each provider's nameservers) run
-    only when you press their button.
+    a monthly data budget. Web response checks (off by default) send one
+    GET to each address you list. The DNS check (test names under
+    dnscheck.tools) and the DNS providers test (queries to each provider's
+    nameservers) run only when you press their button.
   - Network: active scans reach only private addresses on your own
     networks. The optional maker list comes from `standards-oui.ieee.org`,
     and can be kept up to date every 1 to 365 days once downloaded.

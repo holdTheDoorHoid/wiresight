@@ -317,6 +317,172 @@ impl SpeedConfig {
     }
 }
 
+/// A web address whose response time is checked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebTarget {
+    pub name: String,
+    /// `http://` or `https://` address.
+    pub url: String,
+    pub enabled: bool,
+}
+
+impl Default for WebTarget {
+    fn default() -> Self {
+        WebTarget {
+            name: String::new(),
+            url: String::new(),
+            enabled: true,
+        }
+    }
+}
+
+fn default_web_targets() -> Vec<WebTarget> {
+    [
+        ("Google", "https://www.google.com/generate_204"),
+        ("Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace"),
+        ("Example", "https://example.com/"),
+    ]
+    .into_iter()
+    .map(|(name, url)| WebTarget {
+        name: name.into(),
+        url: url.into(),
+        enabled: true,
+    })
+    .collect()
+}
+
+/// Web response times: how long chosen pages take to start and finish
+/// loading, split into name lookup, connection, encryption and waiting.
+/// Runs together with the ping test.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebConfig {
+    pub enabled: bool,
+    /// Least time between two checks; ping runs in between skip them.
+    pub interval_minutes: u32,
+    pub timeout_ms: u32,
+    /// Most of each page read, in kilobytes.
+    pub max_kb: u32,
+    pub targets: Vec<WebTarget>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        WebConfig {
+            enabled: false,
+            interval_minutes: 15,
+            timeout_ms: 5000,
+            max_kb: 256,
+            targets: default_web_targets(),
+        }
+    }
+}
+
+/// Where results turn amber and red, for charts, gauges and alerts. The
+/// loss warning level is [`Config::loss_warn_pct`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Thresholds {
+    pub latency_warn_ms: f32,
+    pub latency_critical_ms: f32,
+    pub jitter_warn_ms: f32,
+    pub jitter_critical_ms: f32,
+    pub loss_critical_pct: f32,
+    pub web_warn_ms: f32,
+    pub web_critical_ms: f32,
+    /// Download and upload tiles turn amber and red below these when no
+    /// plan speed is set.
+    pub down_warn_mbps: f32,
+    pub down_critical_mbps: f32,
+    pub up_warn_mbps: f32,
+    pub up_critical_mbps: f32,
+}
+
+impl Default for Thresholds {
+    fn default() -> Self {
+        Thresholds {
+            latency_warn_ms: 100.0,
+            latency_critical_ms: 250.0,
+            jitter_warn_ms: 30.0,
+            jitter_critical_ms: 100.0,
+            loss_critical_pct: 25.0,
+            web_warn_ms: 1000.0,
+            web_critical_ms: 3000.0,
+            down_warn_mbps: 25.0,
+            down_critical_mbps: 10.0,
+            up_warn_mbps: 5.0,
+            up_critical_mbps: 2.0,
+        }
+    }
+}
+
+/// How a value compares with its thresholds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Level {
+    Ok,
+    Warning,
+    Critical,
+}
+
+impl Level {
+    /// For values where more is worse (delay, loss).
+    pub fn of_high(value: f32, warn: f32, critical: f32) -> Level {
+        if value >= critical {
+            Level::Critical
+        } else if value >= warn {
+            Level::Warning
+        } else {
+            Level::Ok
+        }
+    }
+
+    /// For values where less is worse (speed).
+    pub fn of_low(value: f32, warn: f32, critical: f32) -> Level {
+        if value < critical {
+            Level::Critical
+        } else if value < warn {
+            Level::Warning
+        } else {
+            Level::Ok
+        }
+    }
+}
+
+impl Config {
+    /// Download speed levels: the plan's "meets at" share and half of it
+    /// when a plan is set, else the fixed thresholds.
+    pub fn down_levels(&self) -> (f32, f32) {
+        if self.plan.down_mbps > 0.0 {
+            let meets = self.plan.down_mbps * self.plan.meets_at_pct / 100.0;
+            (meets, meets / 2.0)
+        } else {
+            (
+                self.thresholds.down_warn_mbps,
+                self.thresholds.down_critical_mbps,
+            )
+        }
+    }
+
+    pub fn up_levels(&self) -> (f32, f32) {
+        if self.plan.up_mbps > 0.0 {
+            let meets = self.plan.up_mbps * self.plan.meets_at_pct / 100.0;
+            (meets, meets / 2.0)
+        } else {
+            (
+                self.thresholds.up_warn_mbps,
+                self.thresholds.up_critical_mbps,
+            )
+        }
+    }
+
+    /// Loss warning and critical levels, in percent.
+    pub fn loss_levels(&self) -> (f32, f32) {
+        let warn = self.loss_warn_pct;
+        (warn, self.thresholds.loss_critical_pct.max(warn))
+    }
+}
+
 /// Hours and days when scheduled tests may run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -388,6 +554,10 @@ pub struct Config {
     pub outage_after: u32,
     /// Average loss, in percent, worth a warning.
     pub loss_warn_pct: f32,
+    /// Web response time checks.
+    pub web: WebConfig,
+    /// Where charts turn amber and red, and when to warn about delay.
+    pub thresholds: Thresholds,
 }
 
 impl Default for Config {
@@ -408,6 +578,8 @@ impl Default for Config {
             max_history_mb: 32,
             outage_after: 2,
             loss_warn_pct: 2.0,
+            web: WebConfig::default(),
+            thresholds: Thresholds::default(),
         }
     }
 }
@@ -447,6 +619,56 @@ impl Config {
         c.max_history_mb = c.max_history_mb.clamp(1, 500);
         c.outage_after = c.outage_after.clamp(1, 10);
         c.loss_warn_pct = c.loss_warn_pct.clamp(0.1, 50.0);
+        c.web.interval_minutes = c.web.interval_minutes.clamp(1, 1440);
+        c.web.timeout_ms = c.web.timeout_ms.clamp(500, 30_000);
+        c.web.max_kb = c.web.max_kb.clamp(1, 10_240);
+        c.web.targets.truncate(16);
+        let t = &mut c.thresholds;
+        let pair = |warn: &mut f32, critical: &mut f32, lo: f32, hi: f32| {
+            *warn = if warn.is_finite() {
+                warn.clamp(lo, hi)
+            } else {
+                lo
+            };
+            *critical = if critical.is_finite() {
+                critical.clamp(*warn, hi)
+            } else {
+                hi
+            };
+        };
+        pair(
+            &mut t.latency_warn_ms,
+            &mut t.latency_critical_ms,
+            1.0,
+            5000.0,
+        );
+        pair(
+            &mut t.jitter_warn_ms,
+            &mut t.jitter_critical_ms,
+            1.0,
+            2000.0,
+        );
+        pair(&mut t.web_warn_ms, &mut t.web_critical_ms, 10.0, 60_000.0);
+        t.loss_critical_pct = if t.loss_critical_pct.is_finite() {
+            t.loss_critical_pct.clamp(c.loss_warn_pct, 100.0)
+        } else {
+            25.0
+        };
+        // Speeds: the critical level is the lower one.
+        let low_pair = |warn: &mut f32, critical: &mut f32| {
+            *warn = if warn.is_finite() {
+                warn.clamp(0.1, 100_000.0)
+            } else {
+                25.0
+            };
+            *critical = if critical.is_finite() {
+                critical.clamp(0.0, *warn)
+            } else {
+                0.0
+            };
+        };
+        low_pair(&mut t.down_warn_mbps, &mut t.down_critical_mbps);
+        low_pair(&mut t.up_warn_mbps, &mut t.up_critical_mbps);
         c
     }
 }
@@ -514,5 +736,35 @@ mod tests {
         let clean = config.sanitized();
         assert_eq!(clean.latency.interval_minutes, 1);
         assert_eq!(clean.speed.max_mb, 2000);
+    }
+
+    #[test]
+    fn web_checks_are_off_and_thresholds_stay_ordered() {
+        let config = Config::default();
+        assert!(!config.web.enabled);
+        assert!(!config.web.targets.is_empty());
+        let mut config = Config::default();
+        config.thresholds.latency_warn_ms = 300.0;
+        config.thresholds.latency_critical_ms = 100.0;
+        config.thresholds.down_warn_mbps = 10.0;
+        config.thresholds.down_critical_mbps = 50.0;
+        config.thresholds.jitter_warn_ms = f32::NAN;
+        let clean = config.sanitized();
+        assert_eq!(clean.thresholds.latency_critical_ms, 300.0);
+        assert_eq!(clean.thresholds.down_critical_mbps, 10.0);
+        assert_eq!(clean.thresholds.jitter_warn_ms, 1.0);
+        assert_eq!(Level::of_high(120.0, 100.0, 250.0), Level::Warning);
+        assert_eq!(Level::of_high(250.0, 100.0, 250.0), Level::Critical);
+        assert_eq!(Level::of_low(30.0, 25.0, 10.0), Level::Ok);
+        assert_eq!(Level::of_low(5.0, 25.0, 10.0), Level::Critical);
+        // A plan sets the speed levels.
+        let mut config = Config::default();
+        config.plan.down_mbps = 200.0;
+        assert_eq!(config.down_levels(), (160.0, 80.0));
+        assert_eq!(config.up_levels(), (5.0, 2.0));
+        // Old settings without these sections load with defaults.
+        let loaded: Config = serde_json::from_str(r#"{"loss_warn_pct":3.0}"#).expect("loads");
+        assert_eq!(loaded.thresholds, Thresholds::default());
+        assert_eq!(loaded.loss_levels(), (3.0, 25.0));
     }
 }

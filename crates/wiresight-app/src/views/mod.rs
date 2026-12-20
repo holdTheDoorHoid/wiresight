@@ -7,6 +7,7 @@ pub mod dns_tools;
 pub mod firewall;
 pub mod history;
 pub mod internet;
+pub mod internet_charts;
 pub mod map;
 pub mod network;
 pub mod overview;

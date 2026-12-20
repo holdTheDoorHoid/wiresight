@@ -23,6 +23,12 @@ pub struct Latency {
     /// variation), as VoIP tools and speed tests report it.
     #[serde(rename = "j")]
     pub jitter: f32,
+    /// Standard deviation of the answers, the other common jitter measure
+    /// (Telegraf's ping plugin and Grafana dashboards show this one).
+    /// `None` in results saved before it was measured, or with fewer than
+    /// two answers.
+    #[serde(rename = "sd", default, skip_serializing_if = "Option::is_none")]
+    pub std_dev: Option<f32>,
 }
 
 impl Latency {
@@ -52,7 +58,17 @@ impl Latency {
             median: hundredths(percentile(&sorted, 50.0).unwrap_or(0.0)),
             p95: hundredths(percentile(&sorted, 95.0).unwrap_or(0.0)),
             jitter: hundredths(jitter(&clean).unwrap_or(0.0)),
+            std_dev: (clean.len() >= 2)
+                .then(|| std_dev(&clean))
+                .flatten()
+                .map(hundredths),
         }
+    }
+
+    /// Spread of the answers: the standard deviation when it was measured,
+    /// else the average change between answers (older results).
+    pub fn spread(&self) -> Option<f32> {
+        (self.received >= 2).then(|| self.std_dev.unwrap_or(self.jitter))
     }
 
     /// Something came back.
@@ -145,6 +161,16 @@ mod tests {
         // |2|+|1|+|19|+|20|+|1|+|1|+|2| = 46 over 7 steps.
         assert!((l.jitter - 46.0 / 7.0).abs() < 0.01);
         assert!(l.p95 > 20.0 && l.p95 <= 30.0);
+        // Mean 13.25; squared deviations sum to 325.5 over 8 answers.
+        let sd = l.std_dev.expect("std dev");
+        assert!((sd - (325.5f32 / 8.0).sqrt()).abs() < 0.01, "{sd}");
+        assert_eq!(l.spread(), Some(sd));
+        // Saved before the standard deviation was kept: falls back.
+        let old: Latency =
+            serde_json::from_str(r#"{"s":3,"r":3,"mn":1,"av":2,"md":2,"p95":3,"j":1.5}"#)
+                .expect("old result loads");
+        assert_eq!(old.std_dev, None);
+        assert_eq!(old.spread(), Some(1.5));
     }
 
     #[test]

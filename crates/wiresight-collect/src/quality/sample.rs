@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use super::history::{
     DnsRecord, Hop, HopRole, LatencyRecord, PathRecord, Record, ResolverResult, Role, SpeedRecord,
-    Store, TargetResult, Test,
+    Store, TargetResult, Test, WebResult,
 };
 use super::stats::Latency;
 use super::time;
@@ -117,6 +117,55 @@ pub fn generate(now: u64) -> Vec<Record> {
             });
         }
         let dns_ok = internet_ok && down != Some(2);
+        // Web response times every third run.
+        let mut web = Vec::new();
+        if (at - start).is_multiple_of(1800) {
+            for (name, url, wait, transfer, tls) in [
+                (
+                    "Google",
+                    "https://www.google.com/generate_204",
+                    28.0,
+                    0.5,
+                    22.0,
+                ),
+                (
+                    "Cloudflare",
+                    "https://www.cloudflare.com/cdn-cgi/trace",
+                    21.0,
+                    1.0,
+                    18.0,
+                ),
+                ("Example", "https://example.com/", 95.0, 12.0, 40.0),
+            ] {
+                let mut r = |base: f64| (base * factor * (0.8 + rng.next() * 0.5)) as f32;
+                let result = if !dns_ok {
+                    WebResult {
+                        name: name.into(),
+                        url: url.into(),
+                        dns_ms: Some(r(2000.0)),
+                        total_ms: Some(r(2000.0)),
+                        error: Some("name not found".into()),
+                        ..Default::default()
+                    }
+                } else {
+                    let (dns, connect, tls, wait, transfer) =
+                        (r(4.0), r(14.0), r(tls), r(wait), r(transfer));
+                    WebResult {
+                        name: name.into(),
+                        url: url.into(),
+                        status: Some(if name == "Google" { 204 } else { 200 }),
+                        dns_ms: Some(dns),
+                        connect_ms: Some(connect),
+                        tls_ms: Some(tls),
+                        wait_ms: Some(wait),
+                        total_ms: Some(dns + connect + tls + wait + transfer),
+                        bytes: 1300,
+                        error: None,
+                    }
+                };
+                web.push(result);
+            }
+        }
         out.push(Record {
             at,
             tz,
@@ -125,6 +174,7 @@ pub fn generate(now: u64) -> Vec<Record> {
                 targets,
                 dns_ok: Some(dns_ok),
                 dns_ms: dns_ok.then(|| 3.0 + rng.next() as f32 * 20.0),
+                web,
             }),
         });
         at += 600;
@@ -283,7 +333,11 @@ fn write_sample_history() {
     // Preferences with a plan set and scheduled tests left off, so the app
     // sends nothing.
     let settings = serde_json::json!({
-        "quality": { "enabled": false, "plan": { "down_mbps": 250.0, "up_mbps": 20.0 } }
+        "quality": {
+            "enabled": false,
+            "plan": { "down_mbps": 250.0, "up_mbps": 20.0 },
+            "web": { "enabled": true }
+        }
     });
     std::fs::write(
         dir.join("settings.json"),
@@ -304,4 +358,8 @@ fn sample_history_reads_sensibly() {
         report.dns_advice.as_ref().map(|a| a.best.name.as_str()),
         Some("Cloudflare")
     );
+    let day = &report.dashboards[super::dashboard::Range::Day.index()];
+    assert_eq!(day.web.len(), 3);
+    assert!(day.targets.len() >= 5);
+    assert!(day.jitter.is_some() && day.loss.is_some());
 }

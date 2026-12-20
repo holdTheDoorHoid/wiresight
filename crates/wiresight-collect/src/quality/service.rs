@@ -127,6 +127,13 @@ pub enum QualityEvent {
     HighLoss {
         loss_pct: f32,
     },
+    /// The median delay to the internet over the last hour rose above the
+    /// warning level (critical: above the critical level too).
+    HighLatency {
+        ms: f32,
+        jitter_ms: Option<f32>,
+        critical: bool,
+    },
     /// This PC's DNS servers failed most queries in a benchmark.
     DnsFailing {
         servers: Vec<String>,
@@ -317,6 +324,9 @@ struct Worker {
     provider: Option<(IpAddr, Option<IpAddr>, u64)>,
     ongoing: Option<(OutageKind, u64)>,
     high_loss: bool,
+    high_latency: bool,
+    /// When web response times were last checked.
+    last_web: Option<u64>,
 }
 
 impl Worker {
@@ -336,7 +346,15 @@ impl Worker {
             };
             last_run[i].get_or_insert(r.at);
         }
+        let last_web = store
+            .records()
+            .iter()
+            .rev()
+            .find(|r| r.latency().is_some_and(|l| !l.web.is_empty()))
+            .map(|r| r.at);
         let mut worker = Worker {
+            high_latency: false,
+            last_web,
             shared,
             due: [0; 4],
             config,
@@ -640,6 +658,24 @@ impl Worker {
                         self.high_loss = false;
                     }
                 }
+                let t = &self.config.thresholds;
+                if hour.runs >= 3
+                    && let Some(ms) = hour.internet_ms
+                {
+                    if !self.high_latency && ms >= t.latency_warn_ms {
+                        self.high_latency = true;
+                        self.shared.emit(
+                            now,
+                            QualityEvent::HighLatency {
+                                ms,
+                                jitter_ms: hour.jitter_ms,
+                                critical: ms >= t.latency_critical_ms,
+                            },
+                        );
+                    } else if self.high_latency && ms < t.latency_warn_ms * 0.8 {
+                        self.high_latency = false;
+                    }
+                }
             }
             Test::Speed(s) => {
                 let plan = &self.config.plan;
@@ -744,6 +780,7 @@ impl Worker {
                 .collect(),
             dns_ok: None,
             dns_ms: None,
+            web: Vec::new(),
         };
         if c.check_dns && !facts.dns_servers.is_empty() && !cancel.load(Ordering::Relaxed) {
             self.progress(TestKind::Latency, manual, "Checking DNS", 0.95);
@@ -757,6 +794,43 @@ impl Worker {
             let ms = dns::quick_check(&facts.dns_servers, &name, Duration::from_secs(2));
             record.dns_ok = Some(ms.is_some());
             record.dns_ms = ms.map(|m| m as f32);
+        }
+        let web = &self.config.web;
+        let now = time::now();
+        let web_due = web.enabled
+            && web.targets.iter().any(|t| t.enabled)
+            && (manual
+                || self.last_web.is_none_or(|at| {
+                    now.saturating_sub(at) + 30 >= u64::from(web.interval_minutes) * 60
+                }));
+        if web_due && !cancel.load(Ordering::Relaxed) {
+            self.progress(TestKind::Latency, manual, "Timing web pages", 0.97);
+            let timeout = Duration::from_millis(u64::from(web.timeout_ms));
+            let max_bytes = u64::from(web.max_kb) * 1024;
+            let targets: Vec<_> = web.targets.iter().filter(|t| t.enabled).cloned().collect();
+            record.web = std::thread::scope(|scope| {
+                let handles: Vec<_> = targets
+                    .iter()
+                    .map(|t| {
+                        scope.spawn(move || {
+                            super::web::check(&t.name, &t.url, timeout, max_bytes, cancel)
+                        })
+                    })
+                    .collect();
+                handles
+                    .into_iter()
+                    .zip(&targets)
+                    .map(|(h, t)| {
+                        h.join().unwrap_or_else(|_| super::history::WebResult {
+                            name: t.name.clone(),
+                            url: t.url.clone(),
+                            error: Some("check failed".into()),
+                            ..Default::default()
+                        })
+                    })
+                    .collect()
+            });
+            self.last_web = Some(now);
         }
         record
     }

@@ -57,6 +57,56 @@ pub struct LatencyRecord {
     pub dns_ok: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dns_ms: Option<f32>,
+    /// Web response times, when they were due in this run.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web: Vec<WebResult>,
+}
+
+/// One web page fetched, with how long each step took, in milliseconds.
+/// Steps that did not happen (no encryption for `http://`, or the check
+/// failed earlier) are `None`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WebResult {
+    pub name: String,
+    pub url: String,
+    /// HTTP status code, when an answer came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<u16>,
+    /// Looking up the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dns_ms: Option<f32>,
+    /// Opening the connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_ms: Option<f32>,
+    /// Setting up encryption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ms: Option<f32>,
+    /// From sending the request to the first byte of the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_ms: Option<f32>,
+    /// The whole check, start to last byte read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_ms: Option<f32>,
+    #[serde(default)]
+    pub bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl WebResult {
+    /// An answer came with a status below 400.
+    pub fn ok(&self) -> bool {
+        self.error.is_none() && self.status.is_some_and(|s| s < 400)
+    }
+
+    /// Time spent reading the answer after its first byte.
+    pub fn transfer_ms(&self) -> Option<f32> {
+        let before: f32 = [self.dns_ms, self.connect_ms, self.tls_ms, self.wait_ms]
+            .iter()
+            .flatten()
+            .sum();
+        self.total_ms.map(|t| (t - before).max(0.0))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -441,6 +491,7 @@ mod tests {
                 }],
                 dns_ok: Some(true),
                 dns_ms: Some(8.0),
+                web: Vec::new(),
             }),
         }
     }

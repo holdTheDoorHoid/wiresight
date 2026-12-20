@@ -33,6 +33,7 @@ const HISTORY_ROWS: usize = 200;
 pub(crate) enum Tab {
     #[default]
     Summary,
+    Dashboard,
     Speed,
     Latency,
     Dns,
@@ -44,8 +45,9 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 9] = [
+    const ALL: [Tab; 10] = [
         Tab::Summary,
+        Tab::Dashboard,
         Tab::Speed,
         Tab::Latency,
         Tab::Dns,
@@ -59,6 +61,7 @@ impl Tab {
     fn label(self) -> &'static str {
         match self {
             Tab::Summary => "Summary",
+            Tab::Dashboard => "Dashboard",
             Tab::Speed => "Speed",
             Tab::Latency => "Delay & loss",
             Tab::Dns => "DNS",
@@ -91,11 +94,15 @@ pub(crate) struct Page {
     confirm_clear: bool,
     /// On-demand DNS tools.
     pub(crate) tools: crate::views::dns_tools::Tools,
+    /// Period shown on the dashboard.
+    pub(super) range: quality::dashboard::Range,
+    new_web: (String, String),
 }
 
 /// For the screenshot tour: show the tab a step is named after.
 pub(crate) fn tour_tab(page: &mut Page, step: &str) {
     page.tab = match step {
+        "internet-dashboard" => Tab::Dashboard,
         "internet-dnscheck" => Tab::DnsCheck,
         "internet-providers" => Tab::Providers,
         _ => Tab::Summary,
@@ -154,7 +161,7 @@ pub(super) fn when(at: u64, tz: i32) -> String {
     )
 }
 
-fn mbps(v: f32) -> String {
+pub(super) fn mbps(v: f32) -> String {
     if v >= 10.0 {
         format!("{v:.0}")
     } else {
@@ -701,6 +708,21 @@ fn describe(record: &Record) -> (String, String) {
             if l.dns_ok == Some(false) {
                 text.push_str(" · DNS failed");
             }
+            if !l.web.is_empty() {
+                let times: Vec<f32> = l
+                    .web
+                    .iter()
+                    .filter(|w| w.ok())
+                    .filter_map(|w| w.total_ms)
+                    .collect();
+                let failed = l.web.len() - times.len();
+                if let Some(avg) = quality::stats::mean_f32(&times) {
+                    text.push_str(&format!(" · web {}", ms(avg)));
+                }
+                if failed > 0 {
+                    text.push_str(&format!(" · {failed} web check(s) failed"));
+                }
+            }
             ("Ping".into(), text)
         }
         Test::Path(p) => (
@@ -786,6 +808,7 @@ impl App {
                 ui.set_max_width(ui.available_width() - 12.0);
                 match self.internet_page.tab {
                     Tab::Summary => self.internet_summary(ui, &report),
+                    Tab::Dashboard => self.internet_dashboard(ui, &report),
                     Tab::Speed => self.internet_speed(ui, &report),
                     Tab::Latency => internet_latency(ui, &report),
                     Tab::Dns => internet_dns(ui, &report),
@@ -1377,6 +1400,8 @@ impl App {
         ui.add_space(4.0);
         target_editor(ui, &mut q.latency.targets, &mut page.new_target);
 
+        super::internet_charts::web_settings(ui, q, &mut page.new_web);
+
         sub(ui, "Route test");
         ui.checkbox(&mut q.path.enabled, "Scheduled");
         field(ui, "Every", |ui| {
@@ -1652,14 +1677,8 @@ impl App {
             ui.add(egui::DragValue::new(&mut q.outage_after).range(1..=10));
             ui.label(widgets::small("in a row"));
         });
-        field(ui, "Warn about loss above", |ui| {
-            ui.add(
-                egui::DragValue::new(&mut q.loss_warn_pct)
-                    .range(0.1..=50.0)
-                    .suffix("%")
-                    .speed(0.1),
-            );
-        });
+        super::internet_charts::threshold_settings(ui, q);
+        ui.add_space(8.0);
         ui.horizontal(|ui| {
             if !page.confirm_clear {
                 if ui.button("Delete all results").clicked() {
@@ -1769,7 +1788,32 @@ impl App {
                 QualityEvent::HighLoss { loss_pct } => alerts.push(alert(
                     ExternalKind::PoorQuality,
                     "Packet loss",
-                    format!("{loss_pct:.0}% of test packets were lost."),
+                    if loss_pct >= self.prefs.quality.loss_levels().1 {
+                        format!(
+                            "{loss_pct:.0}% of test packets were lost: above your critical \
+                             level. Calls and games will break up."
+                        )
+                    } else {
+                        format!("{loss_pct:.0}% of test packets were lost.")
+                    },
+                )),
+                QualityEvent::HighLatency {
+                    ms: delay,
+                    jitter_ms,
+                    critical,
+                } => alerts.push(alert(
+                    ExternalKind::PoorQuality,
+                    "High delay",
+                    format!(
+                        "Delay to the internet has been {} over the last hour{}{}.",
+                        ms(delay),
+                        jitter_ms.map_or(String::new(), |j| format!(" (jitter {})", ms(j))),
+                        if critical {
+                            ", above your critical level"
+                        } else {
+                            ", above your warning level"
+                        }
+                    ),
                 )),
                 QualityEvent::DnsFailing { servers } => alerts.push(alert(
                     ExternalKind::PoorQuality,

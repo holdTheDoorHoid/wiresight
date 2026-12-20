@@ -108,7 +108,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 25] = [
+const TOUR: [(&str, View, Option<Section>); 26] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -121,6 +121,7 @@ const TOUR: [(&str, View, Option<Section>); 25] = [
     ("firewall-decisions", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("internet-dashboard", View::Internet, None),
     ("internet-dnscheck", View::Internet, None),
     ("internet-providers", View::Internet, None),
     ("reports", View::Reports, None),

@@ -131,6 +131,26 @@ Status key:
 | SPN, split tunnelling (Pro) | Not planned | A paid anonymising network, not a monitor or firewall. |
 | Linux | Not planned | Windows only. |
 
+## ISP-Checker
+
+[ISP-Checker](https://github.com/fmdlc/ISP-Checker) (Telegraf, InfluxDB and
+Grafana) monitors an internet connection. Compared on what it measures and
+shows:
+
+| Feature | Status | Notes |
+|---|---|---|
+| ICMP average response per target | Have | Dashboard tab: one line per target, with legend and hover values. |
+| ICMP packet loss, 95th percentile per 5-minute window | Built | Windows of 5 minutes (6 hours) to 4 hours (30 days), with green / amber / red bands. |
+| ICMP standard deviation (jitter) | Built | Kept per target and run; older results fall back to the average change between pings. |
+| DNS query resolution time | Have | Every ping run asks this PC's DNS server; the DNS tab benchmarks many servers. |
+| HTTP response time for chosen URLs | Built | Split into name lookup, connect, TLS, wait and download; off by default. |
+| Speedtest download, upload and ping | Have | Plus delay under load (bufferbloat grade). |
+| Graphical MTR / traceroute | Have | Route tab. |
+| Speedtest TX/RX stacked bars | Built | |
+| Ping gauge with colour bands, bandwidth stat tiles coloured by threshold | Built | Levels from Settings; speed tiles use the plan when set. |
+| Selectable time range | Built | 6 hours, 24 hours, 7 days, 30 days. |
+| InfluxDB storage, Grafana, Docker or Kubernetes | Not planned | Results stay in a local file shown by Wiresight itself. |
+
 ## Open questions
 
 - **Blocking by name (ads, trackers)**: needs a local DNS resolver, which is

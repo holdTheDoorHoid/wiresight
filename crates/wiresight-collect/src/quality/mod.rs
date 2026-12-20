@@ -16,6 +16,10 @@
 //!   [`authoritative`]: the provider speed test; both run as
 //!   [`tools::Job`]s.
 //! - [`speed`]: HTTPS download and upload test with latency under load.
+//! - [`web`]: web response times split into lookup, connect, TLS, wait
+//!   and transfer.
+//! - [`dashboard`]: per-target series, percentiles and summaries for a
+//!   chosen period, for the dashboard charts.
 //! - [`history`]: results on disk, append-only with retention and a size
 //!   cap.
 //! - [`analysis`]: averages, plan share, congestion heatmaps and dips,
@@ -27,6 +31,7 @@ pub mod analysis;
 pub mod authoritative;
 pub mod catalog;
 mod config;
+pub mod dashboard;
 pub mod dns;
 pub mod dnscheck;
 pub mod encrypted;
@@ -40,14 +45,16 @@ pub mod speed;
 pub mod stats;
 pub mod time;
 pub mod tools;
+pub mod web;
 
 pub use config::{
-    ActiveHours, Config, DnsConfig, LatencyConfig, MAX_RESOLVERS, PathConfig, Plan,
-    RESOLVER_LIST_VERSION, Resolver, SpeedConfig, SpeedServer, Target, TargetKind,
+    ActiveHours, Config, DnsConfig, LatencyConfig, Level, MAX_RESOLVERS, PathConfig, Plan,
+    RESOLVER_LIST_VERSION, Resolver, SpeedConfig, SpeedServer, Target, TargetKind, Thresholds,
+    WebConfig, WebTarget,
 };
 pub use history::{
     DnsRecord, Hop, HopRole, LatencyRecord, PathRecord, Record, ResolverResult, Role, SpeedRecord,
-    TargetResult, Test,
+    TargetResult, Test, WebResult,
 };
 pub use schedule::{SkipReason, TestKind};
 pub use service::{EventEntry, Live, NextRun, Progress, QualityEvent, Service, Status, TestPlan};
