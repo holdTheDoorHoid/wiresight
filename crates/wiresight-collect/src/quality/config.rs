@@ -72,29 +72,22 @@ impl Resolver {
     }
 }
 
-/// Well-known public resolvers offered by default.
+/// Well-known public resolvers offered by default: every resolver DNSPerf
+/// ranks that can be used without an account, and a few long-standing
+/// ones.
 pub fn default_resolvers() -> Vec<Resolver> {
-    [
-        ("Cloudflare", "1.1.1.1"),
-        ("Cloudflare", "1.0.0.1"),
-        ("Cloudflare", "2606:4700:4700::1111"),
-        ("Google", "8.8.8.8"),
-        ("Google", "8.8.4.4"),
-        ("Google", "2001:4860:4860::8888"),
-        ("Quad9", "9.9.9.9"),
-        ("Quad9", "149.112.112.112"),
-        ("Quad9", "2620:fe::fe"),
-        ("OpenDNS", "208.67.222.222"),
-        ("OpenDNS", "2620:119:35::35"),
-        ("AdGuard", "94.140.14.14"),
-        ("AdGuard", "2a10:50c0::ad1:ff"),
-        ("Control D", "76.76.2.0"),
-        ("Control D", "2606:1a40::"),
-    ]
-    .into_iter()
-    .map(|(name, address)| Resolver::new(name, address))
-    .collect()
+    super::catalog::PUBLIC_RESOLVERS
+        .iter()
+        .map(|r| Resolver::new(r.provider, r.address))
+        .collect()
 }
+
+/// Most DNS servers in the benchmark list.
+pub const MAX_RESOLVERS: usize = 64;
+
+/// Version of the built-in resolver list. Saved settings with an older
+/// version get the servers added since, once.
+pub const RESOLVER_LIST_VERSION: u32 = 2;
 
 fn default_targets() -> Vec<Target> {
     vec![
@@ -191,6 +184,39 @@ pub struct DnsConfig {
     pub timeout_ms: u32,
     /// Test IPv6 server addresses too (skipped if this PC has no IPv6).
     pub ipv6: bool,
+    /// Version of the built-in list these settings have seen; 0 for
+    /// settings saved before the list was versioned.
+    #[serde(default)]
+    pub list_version: u32,
+}
+
+impl DnsConfig {
+    /// Add the built-in servers that are newer than these settings,
+    /// without duplicating any already listed (compared as addresses) and
+    /// within the list's size limit. Servers the user removed after the
+    /// update are not brought back. Returns how many were added.
+    pub fn migrate(&mut self) -> usize {
+        if self.list_version >= RESOLVER_LIST_VERSION {
+            return 0;
+        }
+        let mut added = 0;
+        for r in default_resolvers() {
+            if self.resolvers.len() >= MAX_RESOLVERS {
+                break;
+            }
+            let ip = r.address.parse::<std::net::IpAddr>().ok();
+            let present = self.resolvers.iter().any(|have| {
+                have.address.trim().eq_ignore_ascii_case(&r.address)
+                    || (ip.is_some() && have.address.trim().parse().ok() == ip)
+            });
+            if !present {
+                self.resolvers.push(r);
+                added += 1;
+            }
+        }
+        self.list_version = RESOLVER_LIST_VERSION;
+        added
+    }
 }
 
 impl Default for DnsConfig {
@@ -215,6 +241,7 @@ impl Default for DnsConfig {
             uncached_queries: 5,
             timeout_ms: 1500,
             ipv6: true,
+            list_version: RESOLVER_LIST_VERSION,
         }
     }
 }
@@ -400,7 +427,7 @@ impl Config {
         c.path.probes = c.path.probes.clamp(1, 20);
         c.path.timeout_ms = c.path.timeout_ms.clamp(200, 5000);
         c.dns.interval_hours = c.dns.interval_hours.clamp(1, 168);
-        c.dns.resolvers.truncate(40);
+        c.dns.resolvers.truncate(MAX_RESOLVERS);
         c.dns.names.truncate(20);
         c.dns.uncached_queries = c.dns.uncached_queries.clamp(1, 20);
         c.dns.timeout_ms = c.dns.timeout_ms.clamp(200, 5000);
@@ -439,6 +466,44 @@ mod tests {
         assert_eq!(loaded.latency.count, 3);
         assert_eq!(loaded.latency.interval_minutes, 5);
         assert_eq!(loaded.dns.resolvers.len(), default_resolvers().len());
+    }
+
+    #[test]
+    fn old_resolver_lists_gain_new_servers_once() {
+        // Saved before the list had a version: two of the old defaults,
+        // one written differently, a custom one, and Google removed.
+        let mut dns: DnsConfig = serde_json::from_str(
+            r#"{"resolvers":[
+                {"name":"Cloudflare","address":"1.1.1.1","enabled":true},
+                {"name":"Control D","address":"2606:1a40:0::","enabled":false},
+                {"name":"Mine","address":"10.0.0.53","enabled":true}]}"#,
+        )
+        .expect("loads");
+        assert_eq!(dns.list_version, 0);
+        let added = dns.migrate();
+        assert_eq!(dns.list_version, RESOLVER_LIST_VERSION);
+        assert_eq!(added, default_resolvers().len() - 2);
+        assert_eq!(dns.resolvers.len(), default_resolvers().len() + 1);
+        // The user's own choices are kept.
+        assert!(!dns.resolvers[1].enabled);
+        assert_eq!(dns.resolvers[2].name, "Mine");
+        // Removing one afterwards sticks.
+        dns.resolvers.retain(|r| r.address != "8.8.8.8");
+        assert_eq!(dns.migrate(), 0);
+        assert!(dns.resolvers.iter().all(|r| r.address != "8.8.8.8"));
+        // New settings are already current.
+        let mut fresh = DnsConfig::default();
+        assert_eq!(fresh.migrate(), 0);
+        // The cap holds.
+        let mut full = DnsConfig {
+            resolvers: (0..MAX_RESOLVERS - 1)
+                .map(|i| Resolver::new("x", &format!("10.1.0.{i}")))
+                .collect(),
+            list_version: 0,
+            ..DnsConfig::default()
+        };
+        assert_eq!(full.migrate(), 1);
+        assert_eq!(full.resolvers.len(), MAX_RESOLVERS);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub mod alerts;
 pub mod connections;
 pub mod dataplan;
+pub mod dns_tools;
 pub mod firewall;
 pub mod history;
 pub mod internet;

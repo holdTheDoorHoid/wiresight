@@ -108,7 +108,7 @@ struct Tour {
 }
 
 /// Pages captured by the screenshot tour; settings pages name their section.
-const TOUR: [(&str, View, Option<Section>); 23] = [
+const TOUR: [(&str, View, Option<Section>); 25] = [
     ("overview", View::Overview, None),
     ("alerts", View::Alerts, None),
     ("traffic", View::Traffic, None),
@@ -121,6 +121,8 @@ const TOUR: [(&str, View, Option<Section>); 23] = [
     ("firewall-decisions", View::Firewall, None),
     ("network", View::Network, None),
     ("internet", View::Internet, None),
+    ("internet-dnscheck", View::Internet, None),
+    ("internet-providers", View::Internet, None),
     ("reports", View::Reports, None),
     ("settings-general", View::Settings, Some(Section::General)),
     ("settings", View::Settings, Some(Section::Display)),
@@ -453,6 +455,9 @@ impl App {
                 App::tour_network(&mut self.network_page);
             }
             self.firewall_page.tour_step(name);
+            if view == View::Internet {
+                crate::views::internet::tour_tab(&mut self.internet_page, name);
+            }
             self.history_page.tab = if name == "connections-map" {
                 crate::views::history::ConnTab::Map
             } else {

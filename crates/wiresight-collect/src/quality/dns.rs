@@ -8,7 +8,8 @@
 //! read, compression pointers are followed a bounded number of times, and
 //! a reply must match the question that was asked.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -17,8 +18,72 @@ use super::random_u64;
 use super::stats::Latency;
 
 pub const TYPE_A: u16 = 1;
+pub const TYPE_NS: u16 = 2;
+pub const TYPE_CNAME: u16 = 5;
+pub const TYPE_SOA: u16 = 6;
+pub const TYPE_PTR: u16 = 12;
+pub const TYPE_TXT: u16 = 16;
 pub const TYPE_AAAA: u16 = 28;
+const TYPE_OPT: u16 = 41;
 const CLASS_IN: u16 = 1;
+/// Longest TXT text kept from one record, in characters.
+const MAX_TXT_LEN: usize = 512;
+/// Most TXT records and names kept from one reply.
+const MAX_TEXTS: usize = 16;
+/// Largest reply read over TCP or TLS.
+const MAX_STREAM_PACKET: usize = 16 * 1024;
+
+/// How a query is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueryOptions {
+    /// Ask the server to look the name up for us (RD). Off for queries
+    /// sent straight to a domain's own (authoritative) server.
+    pub recursion: bool,
+    /// Add an EDNS record offering this reply size.
+    pub edns_udp: Option<u16>,
+    /// Ask for DNSSEC records (the DO bit; needs `edns_udp`).
+    pub dnssec_ok: bool,
+}
+
+impl Default for QueryOptions {
+    fn default() -> Self {
+        QueryOptions {
+            recursion: true,
+            edns_udp: None,
+            dnssec_ok: false,
+        }
+    }
+}
+
+impl QueryOptions {
+    /// A recursive query with EDNS and the DO bit, as a validating stub
+    /// would send.
+    pub fn dnssec() -> Self {
+        QueryOptions {
+            recursion: true,
+            edns_udp: Some(1232),
+            dnssec_ok: true,
+        }
+    }
+
+    /// A recursive query with EDNS, so long TXT answers fit.
+    pub fn edns() -> Self {
+        QueryOptions {
+            recursion: true,
+            edns_udp: Some(1232),
+            dnssec_ok: false,
+        }
+    }
+
+    /// A query straight to an authoritative server.
+    pub fn authoritative() -> Self {
+        QueryOptions {
+            recursion: false,
+            edns_udp: Some(1232),
+            dnssec_ok: false,
+        }
+    }
+}
 
 pub const RCODE_NOERROR: u8 = 0;
 pub const RCODE_SERVFAIL: u8 = 2;
@@ -86,16 +151,63 @@ fn encode_name(name: &str, out: &mut Vec<u8>) -> Result<(), PacketError> {
 
 /// A standard query with recursion desired.
 pub fn build_query(id: u16, name: &str, qtype: u16) -> Result<Vec<u8>, PacketError> {
-    let mut out = Vec::with_capacity(32 + name.len());
+    build_query_with(id, name, qtype, QueryOptions::default())
+}
+
+/// A standard query asked the way `options` says.
+pub fn build_query_with(
+    id: u16,
+    name: &str,
+    qtype: u16,
+    options: QueryOptions,
+) -> Result<Vec<u8>, PacketError> {
+    let mut out = Vec::with_capacity(48 + name.len());
     out.extend_from_slice(&id.to_be_bytes());
-    // Flags: standard query, recursion desired.
-    out.extend_from_slice(&[0x01, 0x00]);
-    // One question, no other records.
-    out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, 0]);
+    // Flags: standard query, recursion desired or not.
+    out.push(if options.recursion { 0x01 } else { 0x00 });
+    out.push(0x00);
+    // One question, and the EDNS record if asked for.
+    let additional: u8 = u8::from(options.edns_udp.is_some());
+    out.extend_from_slice(&[0, 1, 0, 0, 0, 0, 0, additional]);
     encode_name(name, &mut out)?;
     out.extend_from_slice(&qtype.to_be_bytes());
     out.extend_from_slice(&CLASS_IN.to_be_bytes());
+    if let Some(size) = options.edns_udp {
+        // OPT record: root name, type, reply size as class, extended
+        // RCODE and version 0, flags (DO), no options.
+        out.push(0);
+        out.extend_from_slice(&TYPE_OPT.to_be_bytes());
+        out.extend_from_slice(&size.max(512).to_be_bytes());
+        out.extend_from_slice(&[0, 0]);
+        out.push(if options.dnssec_ok { 0x80 } else { 0x00 });
+        out.push(0);
+        out.extend_from_slice(&[0, 0]);
+    }
     Ok(out)
+}
+
+/// The text of a TXT record: its strings joined, anything outside
+/// printable ASCII escaped, and cut at `MAX_TXT_LEN` characters.
+fn txt_text(data: &[u8]) -> String {
+    let mut text = String::new();
+    let mut pos = 0;
+    while let Some(&len) = data.get(pos) {
+        let Some(chunk) = data.get(pos + 1..pos + 1 + usize::from(len)) else {
+            break;
+        };
+        for &b in chunk {
+            if text.len() >= MAX_TXT_LEN {
+                return text;
+            }
+            if b == b' ' || (b.is_ascii_graphic() && b != b'\\') {
+                text.push(char::from(b));
+            } else {
+                text.push_str(&format!("\\{b:03}"));
+            }
+        }
+        pos += 1 + usize::from(len);
+    }
+    text
 }
 
 fn u16_at(packet: &[u8], pos: usize) -> Result<u16, PacketError> {
@@ -167,6 +279,16 @@ pub struct Reply {
     /// Addresses from A and AAAA records in the answer section.
     pub addresses: Vec<IpAddr>,
     pub answer_count: u16,
+    /// The server is authoritative for the name (AA flag).
+    pub authoritative: bool,
+    /// The resolver checked the answer's DNSSEC signatures (AD flag).
+    pub authentic: bool,
+    /// Text of TXT records in the answer section, escaped and cut short.
+    pub texts: Vec<String>,
+    /// Names from NS, CNAME and PTR records in the answer section.
+    pub names: Vec<String>,
+    /// The answer section holds a SOA record.
+    pub has_soa: bool,
 }
 
 impl Reply {
@@ -197,6 +319,8 @@ pub fn parse_response(
         return Err(PacketError::NotAResponse);
     }
     let truncated = flags & 0x0200 != 0;
+    let authoritative = flags & 0x0400 != 0;
+    let authentic = flags & 0x0020 != 0;
     let rcode = (flags & 0x000F) as u8;
     let questions = u16_at(packet, 4)?;
     let answers = u16_at(packet, 6)?;
@@ -212,6 +336,11 @@ pub fn parse_response(
                 truncated,
                 addresses: Vec::new(),
                 answer_count: 0,
+                authoritative,
+                authentic: false,
+                texts: Vec::new(),
+                names: Vec::new(),
+                has_soa: false,
             });
         }
         return Err(PacketError::WrongQuestion);
@@ -226,6 +355,9 @@ pub fn parse_response(
     pos = after + 4;
 
     let mut addresses = Vec::new();
+    let mut texts = Vec::new();
+    let mut names = Vec::new();
+    let mut has_soa = false;
     for _ in 0..usize::from(answers).min(MAX_RECORDS) {
         let (_, after) = read_name(packet, pos)?;
         let rtype = u16_at(packet, after)?;
@@ -246,6 +378,17 @@ pub fn parse_response(
                     octets.copy_from_slice(data);
                     addresses.push(IpAddr::V6(Ipv6Addr::from(octets)));
                 }
+                (TYPE_TXT, _) if texts.len() < MAX_TEXTS => texts.push(txt_text(data)),
+                (TYPE_NS | TYPE_CNAME | TYPE_PTR, _) if names.len() < MAX_TEXTS => {
+                    // The name may point back into the packet; a bad one is
+                    // skipped rather than failing the whole reply.
+                    if let Ok((target, end)) = read_name(packet, data_start)
+                        && end <= data_start + rdlen
+                    {
+                        names.push(target);
+                    }
+                }
+                (TYPE_SOA, _) => has_soa = true,
                 _ => {}
             }
         }
@@ -257,6 +400,11 @@ pub fn parse_response(
         truncated,
         addresses,
         answer_count: answers,
+        authoritative,
+        authentic,
+        texts,
+        names,
+        has_soa,
     })
 }
 
@@ -277,21 +425,39 @@ pub enum Outcome {
 /// addresses, or for other queries, are ignored. Blocks for at most
 /// `timeout`.
 pub fn query(server: IpAddr, name: &str, qtype: u16, timeout: Duration) -> Outcome {
+    query_with(
+        SocketAddr::new(server, 53),
+        name,
+        qtype,
+        QueryOptions::default(),
+        timeout,
+    )
+}
+
+/// Send one query over UDP to `server` asked the way `options` says, and
+/// wait for the matching reply. Blocks for at most `timeout`.
+pub fn query_with(
+    server: SocketAddr,
+    name: &str,
+    qtype: u16,
+    options: QueryOptions,
+    timeout: Duration,
+) -> Outcome {
     let id = random_u64() as u16;
-    let packet = match build_query(id, name, qtype) {
+    let packet = match build_query_with(id, name, qtype, options) {
         Ok(p) => p,
         Err(e) => return Outcome::Unreachable(e.to_string()),
     };
     let local: SocketAddr = match server {
-        IpAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
-        IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V4(_) => (Ipv4Addr::UNSPECIFIED, 0).into(),
+        SocketAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
     let socket = match UdpSocket::bind(local) {
         Ok(s) => s,
         Err(e) => return Outcome::Unreachable(e.to_string()),
     };
     // A connected socket only receives from the server.
-    if let Err(e) = socket.connect((server, 53)) {
+    if let Err(e) = socket.connect(server) {
         return Outcome::Unreachable(e.to_string());
     }
     let started = Instant::now();
@@ -326,6 +492,94 @@ pub fn query(server: IpAddr, name: &str, qtype: u16, timeout: Duration) -> Outco
             }
             // Windows reports an ICMP "port unreachable" as a reset.
             Err(e) => return Outcome::Unreachable(e.to_string()),
+        }
+    }
+}
+
+/// Send one length-prefixed DNS message over a stream (TCP or TLS) and
+/// read the one reply, at most `MAX_STREAM_PACKET` bytes.
+pub(crate) fn stream_exchange(
+    stream: &mut (impl Read + Write),
+    packet: &[u8],
+) -> std::io::Result<Vec<u8>> {
+    let len = u16::try_from(packet.len())
+        .map_err(|_| std::io::Error::other("query too long"))?
+        .to_be_bytes();
+    let mut framed = Vec::with_capacity(packet.len() + 2);
+    framed.extend_from_slice(&len);
+    framed.extend_from_slice(packet);
+    stream.write_all(&framed)?;
+    stream.flush()?;
+    let mut len = [0u8; 2];
+    stream.read_exact(&mut len)?;
+    let len = usize::from(u16::from_be_bytes(len));
+    if len > MAX_STREAM_PACKET {
+        return Err(std::io::Error::other("reply too long"));
+    }
+    let mut reply = vec![0u8; len];
+    stream.read_exact(&mut reply)?;
+    Ok(reply)
+}
+
+/// Whether an I/O error means "gave up waiting".
+pub(crate) fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+    )
+}
+
+/// Send one query over TCP. Blocks for at most about `timeout`.
+pub fn query_tcp(
+    server: SocketAddr,
+    name: &str,
+    qtype: u16,
+    options: QueryOptions,
+    timeout: Duration,
+) -> Outcome {
+    let id = random_u64() as u16;
+    let packet = match build_query_with(id, name, qtype, options) {
+        Ok(p) => p,
+        Err(e) => return Outcome::Unreachable(e.to_string()),
+    };
+    let started = Instant::now();
+    let mut stream = match TcpStream::connect_timeout(&server, timeout) {
+        Ok(s) => s,
+        Err(e) if is_timeout(&e) => return Outcome::TimedOut,
+        Err(e) => return Outcome::Unreachable(e.to_string()),
+    };
+    let left = timeout
+        .saturating_sub(started.elapsed())
+        .max(Duration::from_millis(50));
+    let _ = stream.set_read_timeout(Some(left));
+    let _ = stream.set_write_timeout(Some(left));
+    match stream_exchange(&mut stream, &packet) {
+        Ok(reply) => match parse_response(&reply, id, name, qtype) {
+            Ok(reply) => Outcome::Answered {
+                reply,
+                ms: started.elapsed().as_secs_f64() * 1000.0,
+            },
+            Err(e) => Outcome::Unreachable(e.to_string()),
+        },
+        Err(e) if is_timeout(&e) => Outcome::TimedOut,
+        Err(e) => Outcome::Unreachable(e.to_string()),
+    }
+}
+
+impl Outcome {
+    /// The reply, if one came.
+    pub fn reply(&self) -> Option<&Reply> {
+        match self {
+            Outcome::Answered { reply, .. } => Some(reply),
+            _ => None,
+        }
+    }
+
+    /// Time to the reply, if one came.
+    pub fn ms(&self) -> Option<f64> {
+        match self {
+            Outcome::Answered { ms, .. } => Some(*ms),
+            _ => None,
         }
     }
 }
@@ -608,6 +862,121 @@ mod tests {
         let reply = parse_response(&bare, 9, "x.com", TYPE_A).expect("reply");
         assert_eq!(reply.rcode, RCODE_SERVFAIL);
         assert!(!reply.is_good());
+    }
+
+    #[test]
+    fn builds_edns_and_non_recursive_queries() {
+        let q = build_query_with(1, "a.b", TYPE_TXT, QueryOptions::dnssec()).expect("query");
+        assert_eq!(q[2], 0x01);
+        assert_eq!(&q[10..12], &[0, 1]);
+        // OPT: root, type 41, size 1232, DO set.
+        assert_eq!(
+            &q[q.len() - 11..],
+            &[0, 0, 41, 0x04, 0xD0, 0, 0, 0x80, 0, 0, 0]
+        );
+        let q = build_query_with(1, "a.b", TYPE_SOA, QueryOptions::authoritative()).expect("q");
+        assert_eq!(q[2], 0x00);
+        assert_eq!(q[q.len() - 4], 0x00);
+    }
+
+    /// A TXT reply with two records, the AD flag, and an NS record whose
+    /// target is compressed.
+    fn txt_reply(id: u16) -> Vec<u8> {
+        let mut p = Vec::new();
+        p.extend_from_slice(&id.to_be_bytes());
+        p.extend_from_slice(&[0x81, 0xA0]); // response, RD, RA, AD
+        p.extend_from_slice(&[0, 1, 0, 3, 0, 0, 0, 0]);
+        p.extend_from_slice(b"\x01x\x04test\x00");
+        p.extend_from_slice(&[0, 16, 0, 1]);
+        let txt = |p: &mut Vec<u8>, strings: &[&[u8]]| {
+            let data: Vec<u8> = strings
+                .iter()
+                .flat_map(|s| std::iter::once(s.len() as u8).chain(s.iter().copied()))
+                .collect();
+            p.extend_from_slice(&[0xC0, 12, 0, 16, 0, 1, 0, 0, 0, 60]);
+            p.extend_from_slice(&(data.len() as u16).to_be_bytes());
+            p.extend_from_slice(&data);
+        };
+        txt(&mut p, &[b"FROM: 1.2.3.4#53 (UDP)", b" - Org"]);
+        txt(&mut p, &[b"ID: 7\x01"]);
+        // NS record pointing at "test" inside the question name.
+        p.extend_from_slice(&[0xC0, 12, 0, 2, 0, 1, 0, 0, 0, 60, 0, 5]);
+        p.extend_from_slice(b"\x02ns\xC0\x0E");
+        p
+    }
+
+    #[test]
+    fn parses_txt_ns_and_flags() {
+        let reply = parse_response(&txt_reply(3), 3, "x.test", TYPE_TXT).expect("reply");
+        assert!(reply.authentic);
+        assert!(!reply.authoritative);
+        assert_eq!(
+            reply.texts,
+            vec![
+                "FROM: 1.2.3.4#53 (UDP) - Org".to_owned(),
+                "ID: 7\\001".into()
+            ]
+        );
+        assert_eq!(reply.names, vec!["ns.test".to_owned()]);
+        let good = txt_reply(3);
+        for len in 0..good.len() {
+            let _ = parse_response(&good[..len], 3, "x.test", TYPE_TXT);
+        }
+        let mut seed = 99u64;
+        for _ in 0..2000 {
+            let mut p = good.clone();
+            for _ in 0..4 {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let i = (seed >> 33) as usize % p.len();
+                p[i] = (seed >> 13) as u8;
+            }
+            if let Ok(r) = parse_response(&p, 3, "x.test", TYPE_TXT) {
+                assert!(r.texts.iter().all(|t| t.len() <= MAX_TXT_LEN + 4));
+            }
+        }
+        // Over-long text is cut.
+        let long = [&[255u8][..], &[b'a'; 255]].concat().repeat(4);
+        assert!(txt_text(&long).len() <= MAX_TXT_LEN);
+        assert_eq!(txt_text(&[5, b'a']), "");
+    }
+
+    #[test]
+    fn stream_framing_round_trips() {
+        struct Pipe {
+            input: std::io::Cursor<Vec<u8>>,
+            output: Vec<u8>,
+        }
+        impl Read for Pipe {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for Pipe {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.output.write(buf)
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let reply = example_reply(5);
+        let mut framed = (reply.len() as u16).to_be_bytes().to_vec();
+        framed.extend_from_slice(&reply);
+        let mut pipe = Pipe {
+            input: std::io::Cursor::new(framed),
+            output: Vec::new(),
+        };
+        let got = stream_exchange(&mut pipe, b"abc").expect("exchange");
+        assert_eq!(got, reply);
+        assert_eq!(pipe.output, b"\x00\x03abc");
+        // A length past the limit is refused before reading it.
+        let mut pipe = Pipe {
+            input: std::io::Cursor::new(vec![0xFF, 0xFF]),
+            output: Vec::new(),
+        };
+        assert!(stream_exchange(&mut pipe, b"abc").is_err());
     }
 
     #[test]

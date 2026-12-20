@@ -374,6 +374,9 @@ impl Prefs {
         if !self.connection_columns.contains(&ConnCol::Program) {
             self.connection_columns.insert(0, ConnCol::Program);
         }
+        // DNS servers added to the built-in benchmark list since these
+        // settings were saved.
+        self.quality.dns.migrate();
         self.alerts.add_new_defaults();
         self.mini.width = self.mini.width.clamp(160.0, 900.0);
         self.mini.height = self.mini.height.clamp(70.0, 600.0);

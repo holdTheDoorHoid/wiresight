@@ -36,17 +36,21 @@ pub(crate) enum Tab {
     Speed,
     Latency,
     Dns,
+    DnsCheck,
+    Providers,
     Route,
     Outages,
     History,
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [
+    const ALL: [Tab; 9] = [
         Tab::Summary,
         Tab::Speed,
         Tab::Latency,
         Tab::Dns,
+        Tab::DnsCheck,
+        Tab::Providers,
         Tab::Route,
         Tab::Outages,
         Tab::History,
@@ -58,6 +62,8 @@ impl Tab {
             Tab::Speed => "Speed",
             Tab::Latency => "Delay & loss",
             Tab::Dns => "DNS",
+            Tab::DnsCheck => "DNS check",
+            Tab::Providers => "DNS providers",
             Tab::Route => "Route",
             Tab::Outages => "Outages",
             Tab::History => "History",
@@ -83,6 +89,17 @@ pub(crate) struct Page {
     new_resolver: (String, String),
     names_text: Option<String>,
     confirm_clear: bool,
+    /// On-demand DNS tools.
+    pub(crate) tools: crate::views::dns_tools::Tools,
+}
+
+/// For the screenshot tour: show the tab a step is named after.
+pub(crate) fn tour_tab(page: &mut Page, step: &str) {
+    page.tab = match step {
+        "internet-dnscheck" => Tab::DnsCheck,
+        "internet-providers" => Tab::Providers,
+        _ => Tab::Summary,
+    };
 }
 
 impl Page {
@@ -97,6 +114,7 @@ impl Page {
             Err(e) => (None, Some(e.to_string())),
         };
         Page {
+            tools: crate::views::dns_tools::Tools::load(),
             applied: Some(prefs.quality.clone()),
             service,
             error,
@@ -121,7 +139,7 @@ fn tone_color(tone: Tone) -> Color32 {
 }
 
 /// "Mon 14 Dec, 20:05" in the time zone of the result.
-fn when(at: u64, tz: i32) -> String {
+pub(super) fn when(at: u64, tz: i32) -> String {
     const MONTHS: [&str; 12] = [
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
@@ -144,7 +162,7 @@ fn mbps(v: f32) -> String {
     }
 }
 
-fn ms(v: f32) -> String {
+pub(super) fn ms(v: f32) -> String {
     if v >= 10.0 {
         format!("{v:.0} ms")
     } else {
@@ -152,7 +170,7 @@ fn ms(v: f32) -> String {
     }
 }
 
-fn pct(fraction: f32) -> String {
+pub(super) fn pct(fraction: f32) -> String {
     let p = fraction * 100.0;
     if p > 0.0 && p < 10.0 {
         format!("{p:.1}%")
@@ -161,7 +179,7 @@ fn pct(fraction: f32) -> String {
     }
 }
 
-fn dash() -> RichText {
+pub(super) fn dash() -> RichText {
     RichText::new("–").color(FAINT)
 }
 
@@ -169,14 +187,14 @@ fn opt_ms(v: Option<f32>) -> RichText {
     v.map_or_else(dash, |v| RichText::new(ms(v)))
 }
 
-fn heading(text: &str) -> RichText {
+pub(super) fn heading(text: &str) -> RichText {
     RichText::new(text)
         .size(12.0)
         .family(theme::semibold())
         .color(MUTED)
 }
 
-fn card_title(ui: &mut Ui, title: &str, note: &str) {
+pub(super) fn card_title(ui: &mut Ui, title: &str, note: &str) {
     ui.horizontal(|ui| {
         ui.label(widgets::strong(title).size(16.0));
         if !note.is_empty() {
@@ -207,7 +225,7 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Good-to-bad colour for a position 0 (bad) to 1 (good).
-fn quality_color(t: f32) -> Color32 {
+pub(super) fn quality_color(t: f32) -> Color32 {
     if t < 0.5 {
         lerp_color(theme::ALERT, theme::WARNING, t * 2.0)
     } else {
@@ -771,6 +789,8 @@ impl App {
                     Tab::Speed => self.internet_speed(ui, &report),
                     Tab::Latency => internet_latency(ui, &report),
                     Tab::Dns => internet_dns(ui, &report),
+                    Tab::DnsCheck => self.internet_dns_check(ui),
+                    Tab::Providers => self.internet_providers(ui),
                     Tab::Route => internet_route(ui, &report),
                     Tab::Outages => internet_outages(ui, &report),
                     Tab::History => self.internet_history(ui, &report),
@@ -2270,7 +2290,7 @@ fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 /// "What this sends" note under a test's settings.
-fn sends(ui: &mut Ui, text: &str) {
+pub(super) fn sends(ui: &mut Ui, text: &str) {
     egui::Frame::new()
         .fill(theme::NOTICE.gamma_multiply(0.07))
         .corner_radius(CornerRadius::same(6))
@@ -2386,12 +2406,22 @@ fn resolver_editor(ui: &mut Ui, resolvers: &mut Vec<Resolver>, new: &mut (String
                 for (i, r) in resolvers.iter_mut().enumerate() {
                     ui.checkbox(&mut r.enabled, "");
                     ui.add_sized([140.0, 24.0], egui::TextEdit::singleline(&mut r.name));
-                    let valid = r.address.trim().parse::<std::net::IpAddr>().is_ok();
-                    ui.add(
+                    let ip = r.address.trim().parse::<std::net::IpAddr>().ok();
+                    let response = ui.add(
                         egui::TextEdit::singleline(&mut r.address)
                             .desired_width(220.0)
-                            .text_color_opt((!valid).then_some(theme::WARNING)),
+                            .text_color_opt(ip.is_none().then_some(theme::WARNING)),
                     );
+                    if let Some(known) = ip.and_then(quality::catalog::public_resolver) {
+                        let mut tip = known.note.to_owned();
+                        if let Some(doh) = known.doh {
+                            tip.push_str(&format!("\nDNS over HTTPS: {doh}"));
+                        }
+                        if let Some(dot) = known.dot {
+                            tip.push_str(&format!("\nDNS over TLS: {dot}"));
+                        }
+                        response.on_hover_text(tip.trim());
+                    }
                     if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
@@ -2406,8 +2436,8 @@ fn resolver_editor(ui: &mut Ui, resolvers: &mut Vec<Resolver>, new: &mut (String
                     [220.0, 24.0],
                     egui::TextEdit::singleline(&mut new.1).hint_text("IP address"),
                 );
-                let ready =
-                    new.1.trim().parse::<std::net::IpAddr>().is_ok() && resolvers.len() < 40;
+                let ready = new.1.trim().parse::<std::net::IpAddr>().is_ok()
+                    && resolvers.len() < quality::MAX_RESOLVERS;
                 if ui
                     .add_enabled(ready, egui::Button::new("Add").small())
                     .clicked()

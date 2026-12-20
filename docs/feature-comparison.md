@@ -119,8 +119,10 @@ Status key:
 | Filter lists: ads, trackers, telemetry, malware, phishing (Free) | Partial | Address lists can block; name lists mark and alert. Blocking by name needs a DNS resolver in Wiresight; see below. |
 | Custom filter list file (Free) | Built | Local file of addresses, networks, names, countries and AS numbers. |
 | Domain heuristics (random-looking names) (Free) | Built | Warning sign. |
-| Secure DNS (DNS over TLS) for the whole system (Free) | Partial | The Internet page tests DNS servers; Wiresight does not run a resolver. Windows 11 has encrypted DNS built in. |
-| CNAME and rebinding checks, block secure-DNS bypass | Not planned | Needs Wiresight to be the system's DNS resolver. |
+| Secure DNS (DNS over TLS) for the whole system (Free) | Partial | The Internet page tests DNS servers, including whether they answer over TLS and HTTPS; Wiresight does not run a resolver. Windows 11 has encrypted DNS built in. |
+| DNS resolver test, like dnscheck.tools | Built | Internet > DNS check: egress resolvers with owner, place and confirmed reverse name, DNSSEC table per algorithm, IPv6, client subnet, EDNS size, encrypted onwards; plus per-adapter DNS settings, TCP fallback, redirected typos, rebinding protection, port and ID randomness, DNS over TLS/HTTPS and who-am-I second opinions. Uses dnscheck.tools' public test server on request. |
+| Resolver and provider speed ranking, like DNSPerf | Built | Every public resolver DNSPerf ranks that works without an account is in the DNS benchmark; Internet > DNS providers ranks 37 authoritative DNS providers from this PC by speed, reliability or both. |
+| CNAME and rebinding checks, block secure-DNS bypass | Not planned | Needs Wiresight to be the system's DNS resolver. The DNS check does report whether your resolver has rebinding protection. |
 | Prompt timeout (Free) | Built | |
 | Desktop notifications (Free) | Have | |
 | Export and import of settings and rules (Free) | Built | JSON file; import previews, and replacing needs confirming. |
