@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
+use super::netprofile::Profiles;
 use super::plan::Mode;
 use super::rule::{Lifetime, Origin, Rule};
 
@@ -44,6 +45,10 @@ pub struct RuleFile {
     /// The next rule gets this ID.
     pub next_id: u64,
     pub learning: Option<Learning>,
+    /// Firewall profiles by network. For the active profile, `mode` above
+    /// is the one in force; its own copy is brought up to date on
+    /// switching away.
+    pub profiles: Profiles,
 }
 
 impl Default for RuleFile {
@@ -55,6 +60,7 @@ impl Default for RuleFile {
             rules: Vec::new(),
             next_id: 1,
             learning: None,
+            profiles: Profiles::default(),
         }
     }
 }
@@ -86,6 +92,7 @@ impl RuleFile {
     /// and too many rules.
     fn repaired(mut self) -> Self {
         self.version = VERSION;
+        self.profiles = self.profiles.repaired();
         self.rules.truncate(MAX_RULES);
         let mut seen = std::collections::HashSet::new();
         let mut next = self
@@ -231,6 +238,51 @@ impl RuleFile {
     pub fn add_all(&mut self, rules: Vec<Rule>, now: u64) -> Vec<u64> {
         rules.into_iter().map(|r| self.add(r, now)).collect()
     }
+
+    /// Put profile `id` in force: the current mode is kept with the
+    /// profile being left, and the new profile's mode takes over. Returns
+    /// false if there is no such profile or it is already in force.
+    pub fn switch_profile(&mut self, id: u32) -> bool {
+        if id == self.profiles.active {
+            return false;
+        }
+        let Some(mode) = self.profiles.get(id).map(|p| p.mode) else {
+            return false;
+        };
+        // Learning picks the mode while it runs; the profiles keep theirs.
+        let learning = self.learning.is_some();
+        let current = self.mode;
+        let active = self.profiles.active;
+        if !learning && let Some(p) = self.profiles.get_mut(active) {
+            p.mode = current;
+        }
+        self.profiles.active = id;
+        if !learning {
+            self.mode = mode;
+        }
+        true
+    }
+
+    /// The mode a profile uses: the one in force for the active profile.
+    pub fn profile_mode(&self, id: u32) -> Option<Mode> {
+        if id == self.profiles.active {
+            return Some(self.mode);
+        }
+        self.profiles.get(id).map(|p| p.mode)
+    }
+
+    /// Remove a profile and take it off every rule. Rules that belonged
+    /// only to it are removed too. Returns false if the profile must stay.
+    pub fn remove_profile(&mut self, id: u32) -> bool {
+        if !self.profiles.remove(id) {
+            return false;
+        }
+        self.rules.retain(|r| r.profiles.as_slice() != [id]);
+        for rule in &mut self.rules {
+            rule.profiles.retain(|p| *p != id);
+        }
+        true
+    }
 }
 
 #[cfg(test)]
@@ -264,6 +316,53 @@ mod tests {
         assert!(!file.remove(1));
         let c = file.add(rule(), 12);
         assert_eq!(c, 3);
+    }
+
+    #[test]
+    fn switching_profiles_keeps_each_mode() {
+        let mut file = RuleFile::default();
+        assert_eq!(file.profiles.active, 1);
+        file.mode = Mode::Lockdown;
+        // Public asks by default.
+        assert!(file.switch_profile(3));
+        assert_eq!(file.mode, Mode::Ask);
+        assert_eq!(file.profile_mode(1), Some(Mode::Lockdown));
+        assert!(!file.switch_profile(3));
+        assert!(!file.switch_profile(42));
+        assert!(file.switch_profile(1));
+        assert_eq!(file.mode, Mode::Lockdown);
+        // While learning, the mode stays and the profiles keep theirs.
+        file.start_learning(0, 10, false);
+        let learning_mode = file.mode;
+        assert!(file.switch_profile(2));
+        assert_eq!(file.mode, learning_mode);
+        assert_eq!(file.profile_mode(1), Some(Mode::Lockdown));
+    }
+
+    #[test]
+    fn removing_a_profile_takes_it_off_rules() {
+        let mut file = RuleFile::default();
+        let travel = file.profiles.add("Travel", Mode::Lockdown).unwrap_or(0);
+        let only = file.add(
+            Rule {
+                profiles: vec![travel],
+                ..rule()
+            },
+            0,
+        );
+        let both = file.add(
+            Rule {
+                profiles: vec![1, travel],
+                ..rule()
+            },
+            0,
+        );
+        let all = file.add(rule(), 0);
+        assert!(!file.remove_profile(1));
+        assert!(file.remove_profile(travel));
+        assert!(file.rule(only).is_none());
+        assert_eq!(file.rule(both).map(|r| r.profiles.clone()), Some(vec![1]));
+        assert!(file.rule(all).is_some_and(|r| r.profiles.is_empty()));
     }
 
     #[test]

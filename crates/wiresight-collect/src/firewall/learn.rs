@@ -52,6 +52,7 @@ pub fn learn(snapshot: &Snapshot, cx: &Context) -> Vec<Rule> {
         boot: cx.boot,
         threats: None,
         malware_ports: false,
+        profile: None,
     };
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();

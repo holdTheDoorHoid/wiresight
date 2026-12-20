@@ -6,6 +6,7 @@
 
 mod ask;
 mod learning;
+mod networks;
 mod threats;
 
 use std::collections::{BTreeMap, HashMap};
@@ -150,6 +151,8 @@ struct Form {
     enabled: bool,
     note: String,
     origin: Origin,
+    /// Firewall profiles; empty means every profile.
+    profiles: Vec<u32>,
     error: Option<String>,
 }
 
@@ -206,6 +209,7 @@ impl Form {
             enabled: rule.enabled,
             note: rule.note.clone(),
             origin: rule.origin.clone(),
+            profiles: rule.profiles.clone(),
             error: None,
         }
     }
@@ -259,6 +263,7 @@ impl Form {
             note: self.note.trim().to_owned(),
             created: self.created,
             origin: self.origin.clone(),
+            profiles: self.profiles.clone(),
         };
         rule.validate()?;
         Ok(rule)
@@ -418,6 +423,8 @@ pub(crate) struct Page {
     /// Publishers of programs asked about, by lower-case path, kept for
     /// programs that have since closed.
     ask_publishers: HashMap<String, wiresight_core::SignatureStatus>,
+    /// Name typed for a new network profile.
+    new_profile: String,
 }
 
 impl Page {
@@ -462,6 +469,7 @@ impl Page {
             ask_seen_snapshot: 0,
             ask_revision: 0,
             ask_publishers: HashMap::new(),
+            new_profile: String::new(),
         };
         page.refresh();
         page
@@ -903,6 +911,14 @@ fn event_text(event: &Event) -> String {
              the file's version is read at the next start, unless you change a rule first."
                 .to_owned()
         }
+        Event::ProfileSwitched {
+            name,
+            network: Some(network),
+        } => format!("Firewall profile {name} is now in force, for {network}"),
+        Event::ProfileSwitched {
+            name,
+            network: None,
+        } => format!("Unknown network: firewall profile {name} is now in force"),
     }
 }
 
@@ -1163,6 +1179,7 @@ impl App {
         let now = App::wall_clock();
         let boot = self.firewall_page.boot();
         let elevated = snapshot.elevated;
+        let profiles = self.firewall_page.file.profiles.clone();
         let mut save = None;
         let mut cancel = false;
         let Some(form) = self.firewall_page.form.as_mut() else {
@@ -1180,6 +1197,7 @@ impl App {
             );
             ui.add_space(6.0);
             form_fields(ui, form, &snapshot, now);
+            networks::profile_picker(ui, &profiles, &mut form.profiles);
             ui.add_space(8.0);
             match form.build(now, boot) {
                 Ok(rule) => {
@@ -1385,6 +1403,7 @@ impl App {
                 self.firewall_modes(ui);
                 ui.add_space(8.0);
                 self.firewall_questions(ui);
+                self.firewall_networks(ui);
                 self.firewall_learning_card(ui);
                 ui.add_space(12.0);
                 let lists_on = threats::lists_on(&self.prefs.firewall.threat_lists);
@@ -1568,6 +1587,10 @@ impl App {
             "recorded when running as administrator".to_owned()
         };
         ui.columns(4, |columns| {
+            let mode_detail = format!(
+                "{mode_detail} · {} profile",
+                file.profiles.name(file.profiles.active)
+            );
             widgets::stat(&mut columns[0], "Mode", mode, &mode_detail, mode_color);
             widgets::stat(
                 &mut columns[1],
@@ -1862,7 +1885,8 @@ impl App {
             .body(|body| {
                 body.rows(ROW_HEIGHT + 6.0, rows.len(), |mut row| {
                     let rule = rows[row.index()];
-                    let faded = !rule.enabled;
+                    let elsewhere = !rule.in_profile(Some(page.file.profiles.active));
+                    let faded = !rule.enabled || elsewhere;
                     let tint = |t: RichText| if faded { t.color(FAINT) } else { t };
                     row.col(|ui| {
                         let mut on = rule.enabled;
@@ -1884,8 +1908,20 @@ impl App {
                         if !rule.note.is_empty() {
                             tip.push_str(&format!("\nNote: {}", rule.note));
                         }
+                        let mut text = rule.summary();
+                        if !rule.profiles.is_empty() {
+                            let names = networks::profile_names(&page.file.profiles, rule);
+                            text.push_str(&format!(" · {names} only"));
+                            if elsewhere {
+                                tip.push_str(&format!(
+                                    "\nNot in force: it belongs to {names}, and {} is the \
+                                     profile in force.",
+                                    page.file.profiles.name(page.file.profiles.active)
+                                ));
+                            }
+                        }
                         ui.add(
-                            egui::Label::new(tint(RichText::new(rule.summary())))
+                            egui::Label::new(tint(RichText::new(text)))
                                 .selectable(false)
                                 .truncate(),
                         )
@@ -2824,6 +2860,7 @@ mod tests {
             boot: None,
             threats: None,
             malware_ports: false,
+            profile: None,
         };
         let attempt = |ip: &str| Attempt {
             program: Some(program.as_path()),

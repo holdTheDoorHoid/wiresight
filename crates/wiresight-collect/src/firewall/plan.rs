@@ -228,9 +228,21 @@ pub struct Inputs<'a> {
     pub threats: Option<&'a RangeSet>,
     /// Block the malware port list.
     pub malware_ports: bool,
+    /// The firewall profile in force: rules that belong to other profiles
+    /// only are left out. `None` considers every rule.
+    pub profile: Option<u32>,
 }
 
 impl<'a> Inputs<'a> {
+    /// Whether `rule` takes part now: on, not run out, valid and in the
+    /// profile in force.
+    pub fn in_force(&self, rule: &Rule) -> bool {
+        rule.enabled
+            && !rule.expired(self.now, self.boot)
+            && rule.in_profile(self.profile)
+            && rule.validate().is_ok()
+    }
+
     /// Inputs with nothing on but `rules`: normal mode, no threat lists, no
     /// malware ports. For tests and for working out "what if".
     pub fn new(rules: &'a [Rule], builtins: &'a Builtins, windows_dir: &'a Path) -> Inputs<'a> {
@@ -245,6 +257,7 @@ impl<'a> Inputs<'a> {
             boot: None,
             threats: None,
             malware_ports: false,
+            profile: None,
         }
     }
 }
@@ -556,11 +569,7 @@ fn bare(
 /// is blocked, so a Wiresight that blocks nothing leaves nothing behind.
 pub fn plan(inputs: &Inputs) -> Vec<Planned> {
     let mut out = Vec::new();
-    let mut rules: Vec<&Rule> = inputs
-        .rules
-        .iter()
-        .filter(|r| r.enabled && !r.expired(inputs.now, inputs.boot) && r.validate().is_ok())
-        .collect();
+    let mut rules: Vec<&Rule> = inputs.rules.iter().filter(|r| inputs.in_force(r)).collect();
     rules.sort_by(|a, b| precedence(a, b));
     for rule in rules {
         out.extend(rule_filters(
@@ -664,7 +673,7 @@ pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Op
     let mut candidates: Vec<(u64, Action, Cause)> = inputs
         .rules
         .iter()
-        .filter(|r| r.enabled && !r.expired(inputs.now, inputs.boot) && r.validate().is_ok())
+        .filter(|r| inputs.in_force(r))
         .filter(|r| r.matches(attempt))
         .map(|r| (rule_weight(r), r.action, Cause::Rule(r.id)))
         .collect();
@@ -735,7 +744,48 @@ mod tests {
             boot: Some(10),
             threats: None,
             malware_ports: false,
+            profile: None,
         }
+    }
+
+    #[test]
+    fn rules_of_other_profiles_are_left_out() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let chrome = chrome();
+        let rules = [
+            Rule {
+                id: 1,
+                program: Some(chrome.clone()),
+                profiles: vec![3],
+                ..Rule::default()
+            },
+            Rule {
+                id: 2,
+                action: Action::Allow,
+                program: Some(chrome.clone()),
+                remote_ports: parse_ports("443").unwrap_or_default(),
+                ..Rule::default()
+            },
+        ];
+        let at = |profile| Inputs {
+            profile,
+            ..inputs(&rules, Mode::Normal, &builtins, &dir)
+        };
+        let to = attempt(&chrome, "93.184.215.14", 80, 6);
+        assert_eq!(
+            decide(&at(Some(3)), &to, false),
+            (Action::Block, Some(Cause::Rule(1)))
+        );
+        assert_eq!(decide(&at(Some(1)), &to, false), (Action::Allow, None));
+        // Rules for every profile apply everywhere.
+        let https = attempt(&chrome, "93.184.215.14", 443, 6);
+        assert_eq!(
+            decide(&at(Some(1)), &https, false),
+            (Action::Allow, Some(Cause::Rule(2)))
+        );
+        assert!(plan(&at(Some(1))).iter().all(|p| p.cause != Cause::Rule(1)));
+        assert!(plan(&at(Some(3))).iter().any(|p| p.cause == Cause::Rule(1)));
     }
 
     #[test]

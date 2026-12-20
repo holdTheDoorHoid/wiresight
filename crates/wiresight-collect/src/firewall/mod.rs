@@ -23,6 +23,7 @@ mod engine;
 pub mod feeds;
 pub mod learn;
 pub mod log;
+pub mod netprofile;
 pub mod plan;
 pub mod profiles;
 pub mod ranges;

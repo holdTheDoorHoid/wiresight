@@ -488,6 +488,8 @@ pub struct Rule {
     /// Unix time the rule was made.
     pub created: u64,
     pub origin: Origin,
+    /// Firewall profiles the rule belongs to; empty means every profile.
+    pub profiles: Vec<u32>,
 }
 
 impl Default for Rule {
@@ -506,6 +508,7 @@ impl Default for Rule {
             note: String::new(),
             created: 0,
             origin: Origin::User,
+            profiles: Vec::new(),
         }
     }
 }
@@ -555,6 +558,12 @@ pub struct Attempt<'a> {
 impl Rule {
     pub fn program_name(&self) -> Option<String> {
         self.program.as_deref().map(program_name)
+    }
+
+    /// Whether the rule belongs to profile `profile` (`None`: profiles are
+    /// not considered).
+    pub fn in_profile(&self, profile: Option<u32>) -> bool {
+        self.profiles.is_empty() || profile.is_none_or(|p| self.profiles.contains(&p))
     }
 
     pub fn scope(&self) -> Scope {

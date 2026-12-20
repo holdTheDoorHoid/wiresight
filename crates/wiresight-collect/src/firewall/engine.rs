@@ -16,6 +16,7 @@ use wiresight_win::wfp::{DeviceMap, DropEvent, Engine, FilterSpec, InstalledFilt
 
 use super::Config;
 use super::log::{BlockLog, Blocked};
+use super::netprofile::{self, NetworkId};
 use super::plan::{self, Builtin, Cause, Inputs, Mode, Planned, is_threat_key};
 use super::ranges::RangeSet;
 use super::reconcile::diff;
@@ -34,6 +35,8 @@ const LOG_SAVE_EVERY: Duration = Duration::from_secs(60);
 const QUEUE: usize = 4096;
 /// Notices waiting for the interface.
 const MAX_EVENTS: usize = 50;
+/// How often the network this PC is on is looked at, for profiles.
+const NETWORK_EVERY: Duration = Duration::from_secs(15);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -113,6 +116,13 @@ pub enum Event {
     /// Another program changed Wiresight's rules file; Wiresight's own
     /// copy was written back (`restored`) or kept in memory only.
     RulesFileChanged { restored: bool },
+    /// The network changed and another firewall profile is now in force.
+    /// `network` describes the network that chose it; `None` means it is
+    /// the profile for unknown networks.
+    ProfileSwitched {
+        name: String,
+        network: Option<String>,
+    },
 }
 
 enum Msg {
@@ -122,6 +132,7 @@ enum Msg {
     Threats,
     Drop(DropEvent),
     Wake,
+    Network,
 }
 
 struct Shared {
@@ -145,6 +156,10 @@ struct Shared {
     windows_dir: PathBuf,
     boot: Option<u64>,
     on_change: Box<dyn Fn() + Send + Sync>,
+    /// The networks this PC is on, as last seen.
+    networks: Mutex<Vec<NetworkId>>,
+    /// Choose the profile for the current network on the next check.
+    network_recheck: AtomicBool,
 }
 
 impl Shared {
@@ -208,6 +223,7 @@ impl Shared {
             boot: self.boot,
             threats: threats.as_deref(),
             malware_ports: config.block_malware_ports,
+            profile: Some(file.profiles.active),
         })
     }
 
@@ -311,6 +327,8 @@ impl Firewall {
             windows_dir,
             boot,
             on_change: Box::new(on_change),
+            networks: Mutex::new(Vec::new()),
+            network_recheck: AtomicBool::new(false),
         });
         if file_changed && !hold {
             shared.save_rules();
@@ -416,6 +434,34 @@ impl Firewall {
             // Choosing a mode by hand ends learning.
             file.learning = None;
         });
+    }
+
+    /// The networks this PC is on, as last seen (every 15 seconds).
+    pub fn networks(&self) -> Vec<NetworkId> {
+        lock(&self.shared.networks).clone()
+    }
+
+    /// Put firewall profile `id` in force by hand. With automatic
+    /// switching on, the next change of network may switch again.
+    pub fn switch_profile(&self, id: u32) {
+        self.update(|file| {
+            file.switch_profile(id);
+        });
+    }
+
+    /// Turn automatic switching by network on or off; turning it on
+    /// chooses the profile for the current network straight away.
+    pub fn set_profiles_automatic(&self, on: bool) {
+        self.update(|file| file.profiles.automatic = on);
+        if on {
+            self.recheck_network();
+        }
+    }
+
+    /// Choose the profile for the current network on the next check, now.
+    pub fn recheck_network(&self) {
+        self.shared.network_recheck.store(true, Ordering::Relaxed);
+        self.send(Msg::Network);
     }
 
     /// Add several rules in one change; returns their IDs.
@@ -859,6 +905,17 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
         hosts.check(&hosts_path);
     }
     let mut last_guard = Instant::now();
+    let mut networks_seen: Option<Vec<NetworkId>> = None;
+    let mut last_network = Instant::now();
+    if check_network(&shared, &mut networks_seen) {
+        shared.save_rules();
+        if let Some(engine) = &engine
+            && !hold
+        {
+            sync(engine, &shared, &mut state, false);
+        }
+        shared.changed();
+    }
     loop {
         if shared.stop.load(Ordering::Relaxed) {
             break;
@@ -872,6 +929,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             timeout = timeout.min(Duration::from_secs(learning.until.saturating_sub(now)));
         }
         timeout = timeout.min(CHECK_EVERY.saturating_sub(last_guard.elapsed()));
+        timeout = timeout.min(NETWORK_EVERY.saturating_sub(last_network.elapsed()));
         if log_dirty {
             timeout = timeout.min(LOG_SAVE_EVERY.saturating_sub(log_saved.elapsed()));
         }
@@ -891,6 +949,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
         }
         let (mut changed, mut emergency, mut config) = (false, false, false);
         let mut recorded = false;
+        let mut network_now = last_network.elapsed() >= NETWORK_EVERY;
         for msg in messages {
             match msg {
                 Msg::Changed => changed = true,
@@ -898,6 +957,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
                 Msg::Config | Msg::Threats => config = true,
                 Msg::Drop(event) => recorded |= record(&shared, &mut state, event),
                 Msg::Wake => {}
+                Msg::Network => network_now = true,
             }
         }
         if shared.stop.load(Ordering::Relaxed) {
@@ -926,6 +986,10 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
             shared.save_rules();
             shared.push_event(Event::Expired(expired));
             changed = true;
+        }
+        if network_now {
+            last_network = Instant::now();
+            changed |= check_network(&shared, &mut networks_seen);
         }
         let ended = lock(&shared.file).finish_learning(unix_now(), false, true);
         if let Some(learning) = ended {
@@ -979,6 +1043,37 @@ fn run(shared: Arc<Shared>, rx: Receiver<Msg>, tx: SyncSender<Msg>, mut hold: bo
     // Dropping the engine closes the dynamic session: Windows removes the
     // "until Wiresight closes" filters.
     drop(engine);
+}
+
+/// Look at the networks this PC is on. When they changed (or `seen` is
+/// `None`, or a check was asked for) and automatic switching is on, put
+/// the profile for them in force. Returns true if the profile changed.
+fn check_network(shared: &Shared, seen: &mut Option<Vec<NetworkId>>) -> bool {
+    let networks = netprofile::current();
+    let force = shared.network_recheck.swap(false, Ordering::Relaxed);
+    let moved = seen.as_ref() != Some(&networks);
+    *lock(&shared.networks) = networks.clone();
+    *seen = Some(networks.clone());
+    if !moved && !force {
+        return false;
+    }
+    shared.revision.fetch_add(1, Ordering::Relaxed);
+    let mut file = lock(&shared.file);
+    if !file.profiles.automatic {
+        return false;
+    }
+    let (id, network) = file.profiles.select(&networks);
+    if !file.switch_profile(id) {
+        return false;
+    }
+    let name = file.profiles.name(id);
+    drop(file);
+    shared.unsaved.store(true, Ordering::Relaxed);
+    shared.push_event(Event::ProfileSwitched {
+        name,
+        network: network.map(NetworkId::describe),
+    });
+    true
 }
 
 /// Emergency stop without the window, for the command line: switch every
@@ -1073,6 +1168,8 @@ mod tests {
             windows_dir: PathBuf::from(r"C:\Windows"),
             boot: None,
             on_change: Box::new(|| {}),
+            networks: Mutex::new(Vec::new()),
+            network_recheck: AtomicBool::new(false),
         }
     }
 
@@ -1095,6 +1192,8 @@ mod tests {
             windows_dir: PathBuf::from(r"C:\Windows"),
             boot: None,
             on_change: Box::new(|| {}),
+            networks: Mutex::new(Vec::new()),
+            network_recheck: AtomicBool::new(false),
         };
         for i in 0..(MAX_EVENTS + 10) {
             shared.push_event(Event::Expired(i));
