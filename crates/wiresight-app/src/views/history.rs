@@ -16,7 +16,7 @@ use wiresight_collect::reports;
 use crate::app::App;
 use crate::columns::TableColumn;
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
@@ -244,9 +244,9 @@ impl std::fmt::Debug for Page {
 
 fn reach_color(reach: Reach) -> egui::Color32 {
     match reach {
-        Reach::Internet => theme::ACCENT,
-        Reach::Local => theme::DOWN,
-        Reach::ThisPc => FAINT,
+        Reach::Internet => theme::accent(),
+        Reach::Local => theme::incoming(),
+        Reach::ThisPc => theme::faint(),
     }
 }
 
@@ -459,7 +459,7 @@ impl App {
                         page.confirm_clear = false;
                     }
                     if ui
-                        .button(RichText::new("Delete all").color(theme::ALERT))
+                        .button(RichText::new("Delete all").color(theme::alert()))
                         .clicked()
                     {
                         clear = true;
@@ -502,7 +502,7 @@ impl App {
         let shown_to = (first + PAGE_ROWS).min(total);
         ui.horizontal(|ui| {
             let status = if let Some(e) = page.error {
-                RichText::new(e).color(theme::WARNING).size(12.0)
+                RichText::new(e).color(theme::warning()).size(12.0)
             } else if page.pending.is_some() && total == 0 {
                 widgets::small("Searching…")
             } else if total == 0 {
@@ -673,11 +673,11 @@ impl App {
                             row.set_selected(selected == Some(r.id));
                             for &col in HistCol::ALL {
                                 row.col(|ui| {
-                                    let dash = || RichText::new("–").color(FAINT);
+                                    let dash = || RichText::new("–").color(theme::faint());
                                     let text = match col {
                                         HistCol::LastSeen => {
                                             RichText::new(reports::date_time(r.last_seen))
-                                                .color(MUTED)
+                                                .color(theme::muted())
                                         }
                                         HistCol::Program => RichText::new(r.program.as_str()),
                                         HistCol::Remote => match &r.host {
@@ -686,7 +686,7 @@ impl App {
                                         },
                                         HistCol::Port => RichText::new(r.port.to_string()),
                                         HistCol::Protocol => RichText::new(r.protocol.label())
-                                            .color(MUTED)
+                                            .color(theme::muted())
                                             .size(12.0),
                                         HistCol::Reach => RichText::new(r.reach.label())
                                             .color(reach_color(r.reach)),
@@ -699,17 +699,21 @@ impl App {
                                             }
                                         }
                                         HistCol::Down => {
-                                            widgets::bytes_text(r.down).color(theme::DOWN)
+                                            widgets::bytes_text(r.down).color(theme::incoming())
                                         }
-                                        HistCol::Up => widgets::bytes_text(r.up).color(theme::UP),
+                                        HistCol::Up => {
+                                            widgets::bytes_text(r.up).color(theme::outgoing())
+                                        }
                                         HistCol::Verdict if r.blocked > 0 => {
-                                            RichText::new("Blocked").color(theme::ALERT)
+                                            RichText::new("Blocked").color(theme::alert())
                                         }
-                                        HistCol::Verdict => RichText::new("Allowed").color(MUTED),
+                                        HistCol::Verdict => {
+                                            RichText::new("Allowed").color(theme::muted())
+                                        }
                                         HistCol::Duration => RichText::new(format::age(
                                             r.last_seen.saturating_sub(r.first_seen),
                                         ))
-                                        .color(MUTED),
+                                        .color(theme::muted()),
                                     };
                                     if col == HistCol::Program {
                                         widgets::program_icon(

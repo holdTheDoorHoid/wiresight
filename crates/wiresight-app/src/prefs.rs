@@ -244,6 +244,8 @@ pub struct Prefs {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Appearance {
+    /// Colour theme of the whole interface.
+    pub theme: crate::theme::Theme,
     pub graph: crate::theme::GraphColors,
     /// Incoming and outgoing colours for [`crate::theme::GraphColors::Custom`].
     pub custom_down: [u8; 3],
@@ -257,6 +259,7 @@ pub struct Appearance {
 impl Default for Appearance {
     fn default() -> Self {
         Appearance {
+            theme: crate::theme::Theme::Dark,
             graph: crate::theme::GraphColors::Wiresight,
             custom_down: [98, 132, 240],
             custom_up: [222, 115, 170],
@@ -401,6 +404,17 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_without_a_theme_get_dark() {
+        let old = r#"{"appearance": {"graph": "Ocean", "bits": true}}"#;
+        let prefs: Prefs = serde_json::from_str(old).expect("loads");
+        assert_eq!(prefs.appearance.theme, crate::theme::Theme::Dark);
+        assert_eq!(prefs.appearance.graph, crate::theme::GraphColors::Ocean);
+        let light = r#"{"appearance": {"theme": "Light"}}"#;
+        let prefs: Prefs = serde_json::from_str(light).expect("loads");
+        assert_eq!(prefs.appearance.theme, crate::theme::Theme::Light);
+    }
 
     #[test]
     fn older_settings_load_with_chart_defaults() {

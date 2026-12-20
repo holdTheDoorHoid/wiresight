@@ -7,7 +7,7 @@ use wiresight_core::{AddrScope, Severity, Snapshot, TcpState};
 use crate::app::{App, View};
 use crate::format;
 use crate::prefs::OverviewPrefs;
-use crate::theme::{self, FAINT, MUTED, icon};
+use crate::theme::{self, icon};
 use crate::views::alerts::groups;
 use crate::views::traffic::{self, now_list, over_time_list, top_now};
 use crate::widgets::{self, card};
@@ -424,18 +424,18 @@ impl App {
                             match h.traffic {
                                 Some(t) => ui.label(
                                     RichText::new(format::bytes(t.total()))
-                                        .color(MUTED)
+                                        .color(theme::muted())
                                         .size(12.5),
                                 ),
                                 None => ui.label(
                                     RichText::new(format!("{} conns", h.connections))
-                                        .color(MUTED)
+                                        .color(theme::muted())
                                         .size(12.5),
                                 ),
                             };
                             ui.label(
                                 RichText::new(h.programs.first().map_or("", String::as_str))
-                                    .color(FAINT)
+                                    .color(theme::faint())
                                     .size(12.0),
                             );
                             if let Some(first) = h.programs.first() {
@@ -472,7 +472,7 @@ impl App {
                             ui.label(
                                 RichText::new(format!("{protocol} {port}"))
                                     .monospace()
-                                    .color(theme::WARNING),
+                                    .color(theme::warning()),
                             );
                             widgets::program_icon(ui, *name);
                             ui.label(*name);
@@ -525,32 +525,32 @@ fn stats(ui: &mut Ui, snapshot: &Snapshot) {
             "Processes",
             &snapshot.processes.len().to_string(),
             &format!("{online} with network sockets"),
-            theme::TEXT,
+            theme::text(),
         );
         widgets::stat(
             &mut columns[1],
             "Connections",
             &established.to_string(),
             &format!("{to_internet} to the internet"),
-            theme::TEXT,
+            theme::text(),
         );
         widgets::stat(
             &mut columns[2],
             "Listening ports",
             &listeners.to_string(),
             &format!("{exposed} reachable from the network"),
-            theme::TEXT,
+            theme::text(),
         );
         let (value, color, detail) = match (alerts, warnings) {
-            (0, 0) => ("0".to_owned(), theme::OK, "Nothing flagged".to_owned()),
+            (0, 0) => ("0".to_owned(), theme::ok(), "Nothing flagged".to_owned()),
             (0, w) => (
                 w.to_string(),
-                theme::WARNING,
+                theme::warning(),
                 "warnings to review".to_owned(),
             ),
             (a, w) => (
                 a.to_string(),
-                theme::ALERT,
+                theme::alert(),
                 format!("alerts, plus {w} warnings"),
             ),
         };
@@ -591,10 +591,10 @@ fn most_connected(ui: &mut Ui, snapshot: &Snapshot, rows: usize, group: bool) ->
                     widgets::program_icon(ui, name.as_str());
                     ui.label(name.as_str());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.label(RichText::new(count.to_string()).color(MUTED));
+                        ui.label(RichText::new(count.to_string()).color(theme::muted()));
                     });
                 });
-                widgets::bar(ui, *count as f32 / most as f32, theme::ACCENT);
+                widgets::bar(ui, *count as f32 / most as f32, theme::accent());
             })
             .response
             .interact(Sense::click());

@@ -19,7 +19,7 @@ use wiresight_core::Snapshot;
 
 use crate::app::{App, View};
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::widgets;
 
 /// State of this feature kept by the app: background services, results
@@ -255,7 +255,9 @@ fn note_frame(color: Color32) -> Frame {
 /// "IP geolocation by DB-IP", linked, as the licence requires.
 pub(crate) fn attribution(ui: &mut Ui) {
     ui.hyperlink_to(
-        RichText::new(geo::ATTRIBUTION).size(11.5).color(FAINT),
+        RichText::new(geo::ATTRIBUTION)
+            .size(11.5)
+            .color(theme::faint()),
         geo::ATTRIBUTION_URL,
     )
     .on_hover_text("Location and network owner data: DB-IP Lite, CC BY 4.0");
@@ -496,7 +498,7 @@ impl App {
                 RichText::new(ip.to_string())
                     .monospace()
                     .size(17.0)
-                    .color(theme::TEXT),
+                    .color(theme::text()),
             );
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(ip.to_string());
@@ -515,7 +517,12 @@ impl App {
         ui.add_space(8.0);
 
         if let Some(s) = &info.special {
-            note_frame(if s.global { theme::NOTICE } else { theme::DOWN }).show(ui, |ui| {
+            note_frame(if s.global {
+                theme::notice()
+            } else {
+                theme::incoming()
+            })
+            .show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.label(widgets::strong(format!("{} · {}", s.name, s.cidr)));
                 ui.add(egui::Label::new(widgets::muted(s.explain)).wrap());
@@ -637,7 +644,7 @@ impl App {
         match &state {
             RdapState::None | RdapState::Failed(_) => {
                 if let RdapState::Failed(e) = &state {
-                    ui.label(RichText::new(e).color(theme::WARNING).size(12.5));
+                    ui.label(RichText::new(e).color(theme::warning()).size(12.5));
                 }
                 ui.add(
                     egui::Label::new(widgets::small(
@@ -773,7 +780,7 @@ impl App {
         match state {
             State::None | State::Failed(_) => {
                 if let State::Failed(e) = &state {
-                    ui.label(RichText::new(e).color(theme::WARNING).size(12.5));
+                    ui.label(RichText::new(e).color(theme::warning()).size(12.5));
                 }
                 ui.add(
                     egui::Label::new(widgets::small(
@@ -799,10 +806,10 @@ impl App {
                     }
                     Answer::Found(r) => {
                         let color = match r.reputation.as_str() {
-                            "malicious" => theme::ALERT,
-                            "suspicious" => theme::WARNING,
-                            "safe" | "benign" => theme::OK,
-                            _ => MUTED,
+                            "malicious" => theme::alert(),
+                            "suspicious" => theme::warning(),
+                            "safe" | "benign" => theme::ok(),
+                            _ => theme::muted(),
                         };
                         ui.horizontal(|ui| {
                             let word = if r.reputation.is_empty() {
@@ -995,9 +1002,9 @@ impl App {
         if !check.note.is_empty() && !check.running {
             ui.add(
                 egui::Label::new(widgets::small(check.note.as_str()).color(if check.failed {
-                    theme::WARNING
+                    theme::warning()
                 } else {
-                    MUTED
+                    theme::muted()
                 }))
                 .wrap(),
             );
@@ -1012,7 +1019,7 @@ impl App {
             "Where the other end of a connection is and who runs it: country, city, \
              internet provider or company, AS number, and the registration record.",
         );
-        note_frame(theme::OK).show(ui, |ui| {
+        note_frame(theme::ok()).show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.label(widgets::strong("What is sent where"));
             for line in [
@@ -1090,14 +1097,14 @@ impl App {
                     format!("Not installed. {}.", kind.approx_size())
                 };
                 ui.label(RichText::new(line).size(12.5).color(if db.installed {
-                    theme::OK
+                    theme::ok()
                 } else {
-                    MUTED
+                    theme::muted()
                 }));
                 if let Some(e) = &db.error {
                     ui.label(
                         RichText::new(format!("Could not open it: {e}"))
-                            .color(theme::WARNING)
+                            .color(theme::warning())
                             .size(12.5),
                     );
                 }
@@ -1130,7 +1137,7 @@ impl App {
         if let Some((kind, Some(e))) = &status.last_download {
             ui.label(
                 RichText::new(format!("{}: {e}", kind.label()))
-                    .color(theme::WARNING)
+                    .color(theme::warning())
                     .size(12.5),
             );
         }
@@ -1187,7 +1194,7 @@ impl App {
                         "Automatic lookups tell the registries which addresses this PC \
                          talks to.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
                 );
             }
             field(ui, "Automatic lookups per minute", |ui| {
@@ -1239,7 +1246,7 @@ impl App {
             ui.add(
                 egui::Label::new(
                     RichText::new(format!("Last problem: {e}"))
-                        .color(theme::WARNING)
+                        .color(theme::warning())
                         .size(12.5),
                 )
                 .wrap(),

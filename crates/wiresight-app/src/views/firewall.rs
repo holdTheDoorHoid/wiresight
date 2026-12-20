@@ -40,14 +40,18 @@ use wiresight_core::{AddrScope, ProcessEntry, Protocol as SocketProtocol, Snapsh
 use crate::app::{App, View};
 use crate::columns::TableColumn;
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::processes::RowAction;
 use crate::views::table::{ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
 use wiresight_collect::alerting::{External, ExternalKind};
 
-const BLOCK: Color32 = theme::ALERT;
-const ALLOW: Color32 = theme::OK;
+fn block() -> Color32 {
+    theme::alert()
+}
+fn allow() -> Color32 {
+    theme::ok()
+}
 
 /// Lengths offered for a new rule, and in the right-click menus.
 const LENGTHS: [(Length, &str); 7] = [
@@ -892,9 +896,9 @@ fn action_badge(ui: &mut Ui, action: Action) {
         ui,
         action.label(),
         if action == Action::Block {
-            BLOCK
+            block()
         } else {
-            ALLOW
+            allow()
         },
     );
 }
@@ -1329,9 +1333,9 @@ impl App {
                     notice(
                         ui,
                         if rule.action == Action::Block {
-                            BLOCK
+                            block()
                         } else {
-                            ALLOW
+                            allow()
                         },
                         |ui| {
                             wrap(ui, widgets::strong(rule.summary()));
@@ -1348,11 +1352,11 @@ impl App {
                     );
                 }
                 Err(e) => {
-                    ui.label(widgets::small(e).color(FAINT));
+                    ui.label(widgets::small(e).color(theme::faint()));
                 }
             }
             if let Some(e) = &form.error {
-                ui.label(RichText::new(e).color(theme::WARNING));
+                ui.label(RichText::new(e).color(theme::warning()));
             }
             if !elevated {
                 ui.label(widgets::small(
@@ -1456,9 +1460,9 @@ impl App {
             ui.horizontal(|ui| {
                 let danger = !matches!(confirm, Confirm::Lockdown | Confirm::Ask);
                 let button = egui::Button::new(RichText::new(yes).color(if danger {
-                    BLOCK
+                    block()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 }));
                 if ui.add(button).clicked() {
                     answer = Some(true);
@@ -1532,7 +1536,7 @@ impl App {
                 .start_error
                 .clone()
                 .unwrap_or_else(|| "unknown error".into());
-            notice(ui, theme::ALERT, |ui| {
+            notice(ui, theme::alert(), |ui| {
                 ui.label(format!("The firewall could not start: {reason}"));
             });
             return;
@@ -1664,10 +1668,10 @@ impl App {
         let mut restart = false;
         match &status.engine {
             EngineState::NotElevated => {
-                notice(ui, theme::WARNING, |ui| {
+                notice(ui, theme::warning(), |ui| {
                     ui.label(
                         widgets::strong("Rules are saved, but not applied yet")
-                            .color(theme::WARNING),
+                            .color(theme::warning()),
                     );
                     wrap(
                         ui,
@@ -1686,7 +1690,7 @@ impl App {
                 ui.add_space(8.0);
             }
             EngineState::Failed(e) => {
-                notice(ui, theme::ALERT, |ui| {
+                notice(ui, theme::alert(), |ui| {
                     ui.label(format!(
                         "Windows' filtering engine could not be opened: {e}"
                     ));
@@ -1694,7 +1698,7 @@ impl App {
                 ui.add_space(8.0);
             }
             EngineState::Unsupported => {
-                notice(ui, theme::ALERT, |ui| {
+                notice(ui, theme::alert(), |ui| {
                     ui.label("The firewall needs Windows.");
                 });
                 ui.add_space(8.0);
@@ -1705,14 +1709,14 @@ impl App {
             self.restart_as_admin(&ui.ctx().clone());
         }
         if let Some(e) = &self.restart_error {
-            ui.label(RichText::new(format!("Could not restart: {e}")).color(theme::WARNING));
+            ui.label(RichText::new(format!("Could not restart: {e}")).color(theme::warning()));
         }
         for problem in [&status.file_error, &status.error].into_iter().flatten() {
-            notice(ui, theme::ALERT, |ui| wrap(ui, problem.as_str()));
+            notice(ui, theme::alert(), |ui| wrap(ui, problem.as_str()));
             ui.add_space(8.0);
         }
         if !status.rule_errors.is_empty() {
-            notice(ui, theme::WARNING, |ui| {
+            notice(ui, theme::warning(), |ui| {
                 ui.label(widgets::strong("Some rules could not be applied"));
                 for (id, e) in &status.rule_errors {
                     wrap(ui, widgets::small(format!("Rule {id}: {e}")));
@@ -1731,15 +1735,15 @@ impl App {
             (
                 "Paused",
                 "No Wiresight filters in Windows".to_owned(),
-                theme::WARNING,
+                theme::warning(),
             )
         } else if file.block_all.is_some() {
-            ("Block all", "Everything is cut off".to_owned(), BLOCK)
+            ("Block all", "Everything is cut off".to_owned(), block())
         } else if file.mode == Mode::Lockdown {
             (
                 "Lockdown",
                 "Only allowed programs go out".to_owned(),
-                theme::WARNING,
+                theme::warning(),
             )
         } else if file.mode == Mode::Ask {
             (
@@ -1748,13 +1752,13 @@ impl App {
                     0 => "New programs are asked about".to_owned(),
                     n => format!("{n} waiting for your answer"),
                 },
-                theme::WARNING,
+                theme::warning(),
             )
         } else {
             (
                 "Normal",
                 "Allowed unless a rule blocks".to_owned(),
-                theme::OK,
+                theme::ok(),
             )
         };
         let on = file.rules.iter().filter(|r| r.enabled).count();
@@ -1771,16 +1775,20 @@ impl App {
                         "in Windows, checked {} ago",
                         format::age(now.saturating_sub(at))
                     ),
-                    theme::TEXT,
+                    theme::text(),
                 ),
-                None => ("…".to_owned(), "checking Windows".to_owned(), MUTED),
+                None => (
+                    "…".to_owned(),
+                    "checking Windows".to_owned(),
+                    theme::muted(),
+                ),
             },
             EngineState::NotElevated => (
                 "–".to_owned(),
                 "needs administrator rights".to_owned(),
-                theme::WARNING,
+                theme::warning(),
             ),
-            _ => ("–".to_owned(), "not available".to_owned(), MUTED),
+            _ => ("–".to_owned(), "not available".to_owned(), theme::muted()),
         };
         let logging = if !self.prefs.firewall.log_blocked {
             "the list is turned off in Settings".to_owned()
@@ -1809,7 +1817,7 @@ impl App {
                         off => format!(", {off} off"),
                     }
                 ),
-                theme::TEXT,
+                theme::text(),
             );
             widgets::stat(
                 &mut columns[2],
@@ -1817,9 +1825,9 @@ impl App {
                 &page.last_hour.to_string(),
                 &logging,
                 if page.last_hour > 0 {
-                    BLOCK
+                    block()
                 } else {
-                    theme::TEXT
+                    theme::text()
                 },
             );
             widgets::stat(
@@ -1847,7 +1855,7 @@ impl App {
                 ui.label(widgets::strong("Mode").size(16.0));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui
-                        .button(RichText::new("Remove all Wiresight rules").color(BLOCK))
+                        .button(RichText::new("Remove all Wiresight rules").color(block()))
                         .on_hover_text(
                             "Emergency stop: remove every Wiresight filter from Windows and \
                              turn every rule off.",
@@ -1858,7 +1866,7 @@ impl App {
                     }
                     let (label, tip) = if paused {
                         (
-                            RichText::new("Resume firewall").color(ALLOW),
+                            RichText::new("Resume firewall").color(allow()),
                             "Put Wiresight's filters back in Windows, as your rules and mode \
                              say.",
                         )
@@ -1876,7 +1884,7 @@ impl App {
             });
             if paused {
                 ui.add_space(4.0);
-                notice(ui, theme::WARNING, |ui| {
+                notice(ui, theme::warning(), |ui| {
                     ui.label(widgets::strong("The firewall is paused"));
                     wrap(
                         ui,
@@ -1897,14 +1905,14 @@ impl App {
                             .fill(if selected {
                                 color.gamma_multiply(0.12)
                             } else {
-                                theme::SURFACE
+                                theme::surface()
                             })
                             .stroke(Stroke::new(
                                 1.0,
                                 if selected {
                                     color.gamma_multiply(0.7)
                                 } else {
-                                    theme::BORDER
+                                    theme::border()
                                 },
                             ))
                             .corner_radius(CornerRadius::same(8))
@@ -1929,7 +1937,7 @@ impl App {
                 if tile(
                     &mut columns[0],
                     mode == Mode::Normal && block_all.is_none(),
-                    theme::OK,
+                    theme::ok(),
                     "Normal",
                     "Everything may connect, except what your rules block.",
                 ) {
@@ -1938,7 +1946,7 @@ impl App {
                 if tile(
                     &mut columns[1],
                     mode == Mode::Ask && block_all.is_none(),
-                    theme::ACCENT,
+                    theme::accent(),
                     "Ask to connect",
                     "Like lockdown, and a new program that tries to go out brings up a \
                      question: allow, block or local network only.",
@@ -1948,7 +1956,7 @@ impl App {
                 if tile(
                     &mut columns[2],
                     mode == Mode::Lockdown && block_all.is_none(),
-                    theme::WARNING,
+                    theme::warning(),
                     "Lockdown",
                     "Programs may only go out if a rule allows them. New programs are \
                      blocked and listed for you to allow.",
@@ -1967,7 +1975,7 @@ impl App {
                 if tile(
                     &mut columns[3],
                     block_all.is_some(),
-                    BLOCK,
+                    block(),
                     if block_all.is_some() {
                         "Block all (on)"
                     } else {
@@ -2180,7 +2188,7 @@ impl App {
                         .as_ref()
                         .and_then(|r| page.firewall.as_ref()?.place_problem(r));
                     let faded = !rule.enabled || elsewhere || waiting.is_some();
-                    let tint = |t: RichText| if faded { t.color(FAINT) } else { t };
+                    let tint = |t: RichText| if faded { t.color(theme::faint()) } else { t };
                     row.col(|ui| {
                         let mut on = rule.enabled;
                         if ui
@@ -2235,7 +2243,7 @@ impl App {
                             .program_name()
                             .unwrap_or_else(|| "Every program".into());
                         let label = ui.add(
-                            egui::Label::new(tint(RichText::new(text).color(MUTED)))
+                            egui::Label::new(tint(RichText::new(text).color(theme::muted())))
                                 .selectable(false)
                                 .truncate(),
                         );
@@ -2246,16 +2254,16 @@ impl App {
                     row.col(|ui| {
                         let text = RichText::new(lasts(rule.lifetime, now));
                         ui.label(tint(if rule.lifetime.temporary() {
-                            text.color(theme::ACCENT)
+                            text.color(theme::accent())
                         } else {
-                            text.color(MUTED)
+                            text.color(theme::muted())
                         }));
                     });
                     row.col(|ui| {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(match ranks.get(&rule.id) {
-                                Some(n) => RichText::new(n.to_string()).color(MUTED),
-                                None => RichText::new("–").color(FAINT),
+                                Some(n) => RichText::new(n.to_string()).color(theme::muted()),
+                                None => RichText::new("–").color(theme::faint()),
                             });
                         });
                     });
@@ -2263,7 +2271,7 @@ impl App {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
                                 RichText::new(format::age(now.saturating_sub(rule.created)))
-                                    .color(MUTED),
+                                    .color(theme::muted()),
                             )
                             .on_hover_text("ago");
                         });
@@ -2310,7 +2318,7 @@ impl App {
         let mut clear = false;
 
         if !self.prefs.firewall.log_blocked {
-            notice(ui, theme::NOTICE, |ui| {
+            notice(ui, theme::notice(), |ui| {
                 ui.label("Blocked connections are not being listed. Turn the list on in Settings › Firewall.");
             });
             ui.add_space(8.0);
@@ -2359,7 +2367,7 @@ impl App {
                                 format::age(now.saturating_sub(*last))
                             )));
                             ui.horizontal(|ui| {
-                                if ui.button(RichText::new("Allow").color(ALLOW)).clicked() {
+                                if ui.button(RichText::new("Allow").color(allow())).clicked() {
                                     add = Some(Rule {
                                         action: Action::Allow,
                                         program: Some(program.clone()),
@@ -2506,13 +2514,12 @@ impl App {
                                 (p, true) => p.to_string(),
                                 (p, false) => format!("{p} {proto}"),
                             };
-                            ui.label(RichText::new(text).color(MUTED)).on_hover_text(
-                                if entry.outbound {
+                            ui.label(RichText::new(text).color(theme::muted()))
+                                .on_hover_text(if entry.outbound {
                                     "Port on the other computer"
                                 } else {
                                     "Port on this PC"
-                                },
-                            );
+                                });
                         });
                         row.col(|ui| {
                             ui.label(entry.count.to_string());
@@ -2520,13 +2527,14 @@ impl App {
                         row.col(|ui| {
                             ui.label(
                                 RichText::new(format::age(now.saturating_sub(entry.last)))
-                                    .color(MUTED),
+                                    .color(theme::muted()),
                             );
                         });
                         row.col(|ui| {
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(cause_text(entry.cause, &file)).color(MUTED),
+                                    RichText::new(cause_text(entry.cause, &file))
+                                        .color(theme::muted()),
                                 )
                                 .selectable(false)
                                 .truncate(),
@@ -2540,7 +2548,7 @@ impl App {
                             }
                             (_, Some(rule)) => {
                                 if ui
-                                    .small_button(RichText::new("Allow this").color(ALLOW))
+                                    .small_button(RichText::new("Allow this").color(allow()))
                                     .on_hover_text(rule.summary())
                                     .clicked()
                                 {
@@ -2628,9 +2636,9 @@ impl App {
                         });
                         let text = RichText::new(lasts(rule.lifetime, now));
                         ui.label(if rule.enabled {
-                            text.color(theme::ACCENT)
+                            text.color(theme::accent())
                         } else {
-                            text.color(FAINT)
+                            text.color(theme::faint())
                         });
                         ui.horizontal(|ui| {
                             if ui.small_button("End now").clicked() {
@@ -2714,19 +2722,19 @@ impl App {
                     }
                     shown.push(*builtin);
                     ui.horizontal(|ui| {
-                        widgets::dot(ui, ALLOW);
+                        widgets::dot(ui, allow());
                         ui.label(builtin.label()).on_hover_text(builtin.explain());
                     });
                 }
                 for builtin in Builtin::ALL.iter().filter(|b| !shown.contains(b)) {
                     ui.horizontal(|ui| {
-                        widgets::dot(ui, FAINT);
-                        ui.label(RichText::new(builtin.label()).color(FAINT))
+                        widgets::dot(ui, theme::faint());
+                        ui.label(RichText::new(builtin.label()).color(theme::faint()))
                             .on_hover_text(format!("Off. {}", builtin.explain()));
                     });
                 }
                 ui.horizontal(|ui| {
-                    widgets::dot(ui, ALLOW);
+                    widgets::dot(ui, allow());
                     ui.label("Traffic that stays on this PC");
                 });
             });
@@ -2786,7 +2794,7 @@ impl App {
             let remote = t.address.trim().parse::<IpAddr>().ok();
             let port = t.port.trim().parse::<u16>().unwrap_or(0);
             if remote.is_none() && !t.address.trim().is_empty() {
-                ui.label(widgets::small("That is not an IP address.").color(theme::WARNING));
+                ui.label(widgets::small("That is not an IP address.").color(theme::warning()));
                 return;
             }
             let attempt = Attempt {
@@ -2959,7 +2967,7 @@ impl App {
         ui.add_space(6.0);
         ui.label(widgets::strong("Emergency stop"));
         if ui
-            .button(RichText::new("Remove all Wiresight rules from Windows").color(BLOCK))
+            .button(RichText::new("Remove all Wiresight rules from Windows").color(block()))
             .clicked()
         {
             emergency = true;
@@ -3032,12 +3040,12 @@ fn form_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, now: u64) {
                 ui.selectable_value(
                     &mut form.action,
                     Action::Block,
-                    RichText::new("Block").color(BLOCK),
+                    RichText::new("Block").color(block()),
                 );
                 ui.selectable_value(
                     &mut form.action,
                     Action::Allow,
-                    RichText::new("Allow").color(ALLOW),
+                    RichText::new("Allow").color(allow()),
                 );
             });
             ui.end_row();

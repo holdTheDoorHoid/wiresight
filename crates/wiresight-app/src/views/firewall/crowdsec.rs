@@ -183,7 +183,7 @@ fn key_block(
     let mut changed = false;
     if *stored {
         ui.horizontal(|ui| {
-            widgets::dot(ui, theme::OK);
+            widgets::dot(ui, theme::ok());
             ui.label("A key is saved in the Windows Credential Manager.");
             if !form.replacing && ui.small_button("Replace").clicked() {
                 form.replacing = true;
@@ -216,7 +216,11 @@ fn key_block(
         *stored = has();
     }
     if let Some((ok, text)) = &form.message {
-        ui.label(widgets::small(text.as_str()).color(if *ok { theme::OK } else { theme::WARNING }));
+        ui.label(widgets::small(text.as_str()).color(if *ok {
+            theme::ok()
+        } else {
+            theme::warning()
+        }));
     }
     changed
 }
@@ -446,14 +450,14 @@ impl App {
             );
             ui.horizontal_wrapped(|ui| {
                 if settings.detect.on {
-                    widgets::badge(ui, "On", ALLOW);
+                    widgets::badge(ui, "On", allow());
                     ui.label(if settings.detect.block {
                         "Mode: block for a time"
                     } else {
                         "Mode: alert only"
                     });
                 } else {
-                    widgets::badge(ui, "Off", theme::WARNING);
+                    widgets::badge(ui, "Off", theme::warning());
                     ui.label("Auto-block is off.");
                 }
                 if ui.small_button("Settings…").clicked() {
@@ -489,16 +493,16 @@ impl App {
                         ui.label(d.scenario.label());
                         ui.label(format!("{} ago", format::age(now.saturating_sub(d.at))));
                         let ends = if d.lifted {
-                            RichText::new("Lifted").color(FAINT)
+                            RichText::new("Lifted").color(theme::faint())
                         } else if d.until <= now {
-                            RichText::new("Ended").color(FAINT)
+                            RichText::new("Ended").color(theme::faint())
                         } else {
                             RichText::new(format!("in {}", countdown(d.until - now)))
-                                .color(theme::ACCENT)
+                                .color(theme::accent())
                         };
                         ui.label(ends);
                         if d.rule.is_some() && d.active(now) {
-                            widgets::badge(ui, "Blocked", BLOCK);
+                            widgets::badge(ui, "Blocked", block());
                         } else {
                             ui.label(widgets::muted("Alert"));
                         }
@@ -656,7 +660,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(widgets::strong(LAPI.name).size(15.0));
                     ui.label(widgets::muted("from the CrowdSec engine on this PC"));
-                    widgets::badge(ui, "On", ALLOW);
+                    widgets::badge(ui, "On", allow());
                 });
                 wrap(ui, LAPI.contents);
                 choice_row(ui, &mut choice);
@@ -681,7 +685,7 @@ impl App {
                     }
                 });
                 if let Some(e) = &state.error {
-                    wrap(ui, widgets::small(e.as_str()).color(theme::WARNING));
+                    wrap(ui, widgets::small(e.as_str()).color(theme::warning()));
                 }
             });
             if choice != before {
@@ -702,7 +706,7 @@ impl App {
                 ui.checkbox(&mut choice.on, widgets::strong(BLOCKLIST.name).size(15.0));
                 ui.label(widgets::muted("by CrowdSec, with your console account"));
                 if choice.on {
-                    widgets::badge(ui, "On", ALLOW);
+                    widgets::badge(ui, "On", allow());
                 }
             });
             wrap(
@@ -723,7 +727,7 @@ impl App {
                 (_, true) => {
                     ui.label(
                         widgets::small("No address yet: add it in Settings › Firewall › CrowdSec.")
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                 }
                 (Ok(h), false) => {
@@ -736,11 +740,11 @@ impl App {
                                 " This is not a crowdsec.net address."
                             }
                         ))
-                        .color(FAINT),
+                        .color(theme::faint()),
                     );
                 }
                 (Err(e), false) => {
-                    ui.label(widgets::small(e.as_str()).color(theme::WARNING));
+                    ui.label(widgets::small(e.as_str()).color(theme::warning()));
                 }
             }
             ui.add_enabled_ui(choice.on, |ui| {
@@ -768,9 +772,9 @@ impl App {
             });
             ui.horizontal_wrapped(|ui| {
                 if state.downloading {
-                    ui.label(widgets::small("Downloading…").color(theme::ACCENT));
+                    ui.label(widgets::small("Downloading…").color(theme::accent()));
                 } else if let Some(e) = &state.error {
-                    ui.label(widgets::small(e.as_str()).color(theme::WARNING));
+                    ui.label(widgets::small(e.as_str()).color(theme::warning()));
                 } else if let Some(at) = state.last_ok {
                     ui.label(widgets::small(format!(
                         "{} entries, {} addresses, updated {} ago",
@@ -779,7 +783,7 @@ impl App {
                         format::age(now.saturating_sub(at))
                     )));
                 } else if choice.on {
-                    ui.label(widgets::small("Not downloaded yet.").color(MUTED));
+                    ui.label(widgets::small("Not downloaded yet.").color(theme::muted()));
                 }
                 if ui
                     .add_enabled(
@@ -860,7 +864,7 @@ impl App {
                             "Without https:// the key crosses the network readable by anyone \
                              on the way.",
                         )
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                     );
                 }
                 config.allow_other_host = state.confirm_other;
@@ -870,7 +874,7 @@ impl App {
                 state.confirm_other = false;
             }
             Err(e) => {
-                ui.label(widgets::small(e).color(theme::WARNING));
+                ui.label(widgets::small(e).color(theme::warning()));
             }
         }
         ui.label(widgets::muted("Bouncer key"));
@@ -893,7 +897,7 @@ impl App {
                     "Make one in a command prompt run as administrator: cscli bouncers add \
                      wiresight",
                 )
-                .color(FAINT),
+                .color(theme::faint()),
             );
         }
         slider_row(ui, "Ask for changes every", |ui| {
@@ -940,9 +944,9 @@ impl App {
                 wrap(
                     ui,
                     widgets::small(text.as_str()).color(if *ok {
-                        theme::OK
+                        theme::ok()
                     } else {
-                        theme::WARNING
+                        theme::warning()
                     }),
                 );
             }
@@ -956,7 +960,7 @@ impl App {
                 "The engine's decisions appear as \"CrowdSec (local engine)\" under Firewall › \
                  Threat lists, where you choose whether they alert and block.",
             )
-            .color(FAINT),
+            .color(theme::faint()),
         );
     }
 
@@ -986,7 +990,7 @@ impl App {
                          themselves; see Firewall › Decisions. Blocking needs administrator \
                          rights.",
                     )
-                    .color(FAINT),
+                    .color(theme::faint()),
                 );
             }
             for scenario in Scenario::ALL {
@@ -995,7 +999,7 @@ impl App {
                 ui.checkbox(&mut bucket.on, widgets::strong(scenario.label()))
                     .on_hover_text(scenario.explain());
                 ui.add_enabled_ui(bucket.on, |ui| {
-                    wrap(ui, widgets::small(scenario.explain()).color(FAINT));
+                    wrap(ui, widgets::small(scenario.explain()).color(theme::faint()));
                     slider_row(ui, "Act after", |ui| {
                         let max = if scenario == Scenario::PortScan {
                             100
@@ -1040,7 +1044,7 @@ impl App {
                      never sets it off, a burst does.",
                     ports.join(", ")
                 ))
-                .color(FAINT),
+                .color(theme::faint()),
             );
             ui.add_space(4.0);
             ui.checkbox(
@@ -1080,7 +1084,7 @@ impl App {
                     state.allow_text.clear();
                 }
                 if !text.is_empty() && !valid {
-                    ui.label(widgets::small("Not an address or network").color(theme::WARNING));
+                    ui.label(widgets::small("Not an address or network").color(theme::warning()));
                 }
             });
         });
@@ -1159,7 +1163,7 @@ impl App {
                 widgets::small(
                     "Automatic lookups tell CrowdSec which addresses connect to this PC.",
                 )
-                .color(theme::WARNING),
+                .color(theme::warning()),
             );
         }
         if let Some(c) = &state.cti {
@@ -1175,7 +1179,7 @@ impl App {
             if usage.refused {
                 ui.label(
                     widgets::small("CrowdSec said this month's allowance is used up.")
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                 );
             }
             if ui.small_button("Forget saved answers").clicked() {
@@ -1202,7 +1206,7 @@ impl App {
                  username and password here. The free Community plan allows 3 blocklists, for \
                  personal use.",
             )
-            .color(FAINT),
+            .color(theme::faint()),
         );
         let state = &mut self.firewall_page.crowdsec;
         let lists = &mut self.prefs.firewall.threat_lists;
@@ -1220,19 +1224,19 @@ impl App {
                         widgets::small(format!(
                             "{host} is not a crowdsec.net address; your login will be sent there."
                         ))
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                     );
                 }
                 Ok(_) => {}
                 Err(e) => {
-                    ui.label(widgets::small(e).color(theme::WARNING));
+                    ui.label(widgets::small(e).color(theme::warning()));
                 }
             }
         }
         match state.login_stored.clone() {
             Some(user) => {
                 ui.horizontal(|ui| {
-                    widgets::dot(ui, theme::OK);
+                    widgets::dot(ui, theme::ok());
                     ui.label(format!(
                         "Login for \"{user}\" saved in the Windows Credential Manager."
                     ));
@@ -1279,9 +1283,9 @@ impl App {
         }
         if let Some((ok, text)) = &state.login_message {
             ui.label(widgets::small(text.as_str()).color(if *ok {
-                theme::OK
+                theme::ok()
             } else {
-                theme::WARNING
+                theme::warning()
             }));
         }
         let mut choice = lists.choice(&BLOCKLIST);
@@ -1307,10 +1311,10 @@ impl App {
 fn lapi_status(ui: &mut Ui, status: &lapi::Status, now: u64) {
     ui.horizontal_wrapped(|ui| {
         if status.connected {
-            widgets::dot(ui, theme::OK);
+            widgets::dot(ui, theme::ok());
             ui.label("Connected");
         } else {
-            widgets::dot(ui, theme::WARNING);
+            widgets::dot(ui, theme::warning());
             ui.label("Not connected");
         }
         if let Some(at) = status.last_sync {
@@ -1331,11 +1335,11 @@ fn lapi_status(ui: &mut Ui, status: &lapi::Status, now: u64) {
                 status.dropped,
                 lapi::MAX_APPLIED
             ))
-            .color(theme::WARNING),
+            .color(theme::warning()),
         );
     }
     if let Some(e) = &status.error {
-        wrap(ui, widgets::small(e.as_str()).color(theme::WARNING));
+        wrap(ui, widgets::small(e.as_str()).color(theme::warning()));
     }
 }
 

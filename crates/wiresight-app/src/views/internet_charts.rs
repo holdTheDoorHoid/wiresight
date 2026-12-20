@@ -15,7 +15,7 @@ use wiresight_collect::quality::{self, Level, Role, WebTarget, web};
 
 use super::internet::{card_title, mbps, ms, sends, when};
 use crate::app::App;
-use crate::theme::{self, BORDER, FAINT, MUTED};
+use crate::theme;
 use crate::views::settings::{field, sub};
 use crate::widgets::{self, card};
 
@@ -58,31 +58,41 @@ const AXIS_W: f32 = 56.0;
 
 /// Colours for one line per target; amber and red are left for
 /// thresholds.
-const PALETTE: [Color32; 8] = [
-    Color32::from_rgb(110, 195, 255),
-    theme::UP,
-    Color32::from_rgb(185, 160, 255),
-    Color32::from_rgb(80, 220, 210),
-    Color32::from_rgb(190, 225, 100),
-    Color32::from_rgb(225, 225, 240),
-    theme::ACCENT,
-    Color32::from_rgb(255, 165, 210),
-];
+fn palette() -> [Color32; 8] {
+    [
+        theme::adapt(Color32::from_rgb(110, 195, 255)),
+        theme::outgoing(),
+        theme::adapt(Color32::from_rgb(185, 160, 255)),
+        theme::adapt(Color32::from_rgb(80, 220, 210)),
+        theme::adapt(Color32::from_rgb(190, 225, 100)),
+        theme::adapt(Color32::from_rgb(225, 225, 240)),
+        theme::accent(),
+        theme::adapt(Color32::from_rgb(255, 165, 210)),
+    ]
+}
 
 /// Web response steps, in order, with their colours.
-const STEPS: [(&str, Color32); 5] = [
-    ("Name lookup", Color32::from_rgb(110, 195, 255)),
-    ("Connect", Color32::from_rgb(80, 220, 210)),
-    ("Encryption (TLS)", Color32::from_rgb(185, 160, 255)),
-    ("Waiting for the server", theme::ACCENT),
-    ("Download", theme::UP),
-];
+fn steps() -> [(&'static str, Color32); 5] {
+    [
+        (
+            "Name lookup",
+            theme::adapt(Color32::from_rgb(110, 195, 255)),
+        ),
+        ("Connect", theme::adapt(Color32::from_rgb(80, 220, 210))),
+        (
+            "Encryption (TLS)",
+            theme::adapt(Color32::from_rgb(185, 160, 255)),
+        ),
+        ("Waiting for the server", theme::accent()),
+        ("Download", theme::outgoing()),
+    ]
+}
 
 fn level_color(level: Level) -> Color32 {
     match level {
-        Level::Ok => theme::OK,
-        Level::Warning => theme::WARNING,
-        Level::Critical => theme::ALERT,
+        Level::Ok => theme::ok(),
+        Level::Warning => theme::warning(),
+        Level::Critical => theme::alert(),
     }
 }
 
@@ -186,10 +196,10 @@ fn tip(painter: &egui::Painter, plot: Rect, x: f32, title: &str, rows: &[(Color3
         color,
         ..Default::default()
     };
-    job.append(title, 0.0, format(MUTED));
+    job.append(title, 0.0, format(theme::muted()));
     for (color, text) in rows {
         job.append("\n● ", 0.0, format(*color));
-        job.append(text, 0.0, format(theme::TEXT));
+        job.append(text, 0.0, format(theme::text()));
     }
     let galley = painter.layout_job(job);
     let size = galley.size() + Vec2::new(20.0, 14.0);
@@ -199,14 +209,14 @@ fn tip(painter: &egui::Painter, plot: Rect, x: f32, title: &str, rows: &[(Color3
         x + 12.0
     };
     let rect = Rect::from_min_size(Pos2::new(left, plot.top() + 4.0), size);
-    painter.rect_filled(rect, CornerRadius::same(8), theme::SURFACE);
+    painter.rect_filled(rect, CornerRadius::same(8), theme::surface());
     painter.rect_stroke(
         rect,
         CornerRadius::same(8),
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
-    painter.galley(rect.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
+    painter.galley(rect.min + Vec2::new(10.0, 7.0), galley, theme::text());
 }
 
 /// Time-axis ticks for the period: hours for short periods, days for long
@@ -263,7 +273,7 @@ fn axes(
         painter.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, BORDER.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.7)),
         );
         let text = if max < 10.0 {
             format!("{value:.1} {unit}")
@@ -275,7 +285,7 @@ fn axes(
             Align2::RIGHT_CENTER,
             text,
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
     for (t, label) in time_ticks(start, end) {
@@ -285,7 +295,7 @@ fn axes(
             plot.y_range(),
             Stroke::new(
                 1.0,
-                BORDER.gamma_multiply(if label.is_empty() { 0.2 } else { 0.4 }),
+                theme::border().gamma_multiply(if label.is_empty() { 0.2 } else { 0.4 }),
             ),
         );
         if !label.is_empty() {
@@ -294,7 +304,7 @@ fn axes(
                 Align2::LEFT_TOP,
                 label,
                 FontId::proportional(11.0),
-                FAINT,
+                theme::faint(),
             );
         }
     }
@@ -337,10 +347,10 @@ fn line_chart(
                 painter.rect_filled(Rect::from_x_y_ranges(plot.x_range(), z..=a), 0, color);
             }
         };
-        band(0.0, b.warn, theme::OK.gamma_multiply(0.10));
-        band(b.warn, b.critical, theme::WARNING.gamma_multiply(0.20));
-        band(b.critical, max as f32, theme::ALERT.gamma_multiply(0.15));
-        for (v, c) in [(b.warn, theme::WARNING), (b.critical, theme::ALERT)] {
+        band(0.0, b.warn, theme::ok().gamma_multiply(0.10));
+        band(b.warn, b.critical, theme::warning().gamma_multiply(0.20));
+        band(b.critical, max as f32, theme::alert().gamma_multiply(0.15));
+        for (v, c) in [(b.warn, theme::warning()), (b.critical, theme::alert())] {
             if f64::from(v) < max {
                 painter.hline(
                     plot.x_range(),
@@ -357,7 +367,7 @@ fn line_chart(
             Align2::CENTER_CENTER,
             "No results in this period",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
         return;
     }
@@ -403,7 +413,7 @@ fn line_chart(
             painter.vline(
                 x,
                 plot.y_range(),
-                Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
+                Stroke::new(1.0, theme::muted().gamma_multiply(0.6)),
             );
             let mut rows: Vec<(Color32, String, f32)> = Vec::new();
             for s in series {
@@ -471,7 +481,7 @@ fn gauge(
             outer,
             angle(bands.warn),
             pi,
-            theme::OK,
+            theme::ok(),
         );
         ring(
             &painter,
@@ -480,7 +490,7 @@ fn gauge(
             outer,
             angle(bands.critical),
             angle(bands.warn),
-            theme::WARNING,
+            theme::warning(),
         );
         ring(
             &painter,
@@ -489,7 +499,7 @@ fn gauge(
             outer,
             0.0,
             angle(bands.critical),
-            theme::ALERT,
+            theme::alert(),
         );
         // Track and value arc.
         let (arc_in, arc_out) = (radius - 22.0, radius - 8.0);
@@ -500,7 +510,7 @@ fn gauge(
             arc_out,
             0.0,
             pi,
-            BORDER.gamma_multiply(0.8),
+            theme::border().gamma_multiply(0.8),
         );
         match spread {
             Some(s) => {
@@ -513,8 +523,8 @@ fn gauge(
                     center.x + (radius - 4.0) * a.cos(),
                     center.y - (radius - 4.0) * a.sin(),
                 );
-                painter.line_segment([center, tipp], Stroke::new(2.0, theme::TEXT));
-                painter.circle_filled(center, 4.0, theme::TEXT);
+                painter.line_segment([center, tipp], Stroke::new(2.0, theme::text()));
+                painter.circle_filled(center, 4.0, theme::text());
                 painter.text(
                     Pos2::new(center.x, center.y - radius * 0.38),
                     Align2::CENTER_CENTER,
@@ -536,7 +546,7 @@ fn gauge(
                     Align2::CENTER_CENTER,
                     "–",
                     FontId::new(22.0, theme::semibold()),
-                    FAINT,
+                    theme::faint(),
                 );
             }
         }
@@ -545,14 +555,14 @@ fn gauge(
             Align2::CENTER_TOP,
             "0",
             FontId::proportional(10.5),
-            FAINT,
+            theme::faint(),
         );
         painter.text(
             Pos2::new(center.x + radius, center.y + 4.0),
             Align2::CENTER_TOP,
             fmt(scale_max),
             FontId::proportional(10.5),
-            FAINT,
+            theme::faint(),
         );
         ui.vertical_centered(|ui| {
             ui.label(widgets::small(match spread {
@@ -565,13 +575,13 @@ fn gauge(
 
 /// A headline number on a background coloured by its threshold level.
 fn tile(ui: &mut Ui, title: &str, value: &str, detail: &str, level: Option<Level>, hover: &str) {
-    let color = level.map_or(theme::TEXT, level_color);
-    let fill = level.map_or(theme::CARD, |l| lerp(theme::CARD, level_color(l), 0.22));
+    let color = level.map_or(theme::text(), level_color);
+    let fill = level.map_or(theme::card(), |l| lerp(theme::card(), level_color(l), 0.22));
     let response = egui::Frame::new()
         .fill(fill)
         .stroke(Stroke::new(
             1.0,
-            level.map_or(BORDER, |l| level_color(l).gamma_multiply(0.6)),
+            level.map_or(theme::border(), |l| level_color(l).gamma_multiply(0.6)),
         ))
         .corner_radius(CornerRadius::same(theme::RADIUS))
         .inner_margin(egui::Margin::same(16))
@@ -583,12 +593,16 @@ fn tile(ui: &mut Ui, title: &str, value: &str, detail: &str, level: Option<Level
                 RichText::new(value)
                     .size(30.0)
                     .family(theme::semibold())
-                    .color(if level.is_some() { theme::TEXT } else { color }),
+                    .color(if level.is_some() {
+                        theme::text()
+                    } else {
+                        color
+                    }),
             );
             ui.label(RichText::new(detail).size(12.0).color(if level.is_some() {
-                lerp(theme::TEXT, color, 0.35)
+                lerp(theme::text(), color, 0.35)
             } else {
-                MUTED
+                theme::muted()
             }));
         })
         .response;
@@ -627,7 +641,7 @@ fn speed_bars(ui: &mut Ui, speeds: &[SpeedPoint], start: u64, end: u64, plan: Op
             Align2::CENTER_CENTER,
             "No speed tests in this period",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
         return;
     }
@@ -661,35 +675,39 @@ fn speed_bars(ui: &mut Ui, speeds: &[SpeedPoint], start: u64, end: u64, plan: Op
                 Pos2::new(x + bar_w / 2.0, y_of(from)),
             )
         };
-        painter.rect_filled(r(0.0, down), 1, theme::DOWN.gamma_multiply(alpha));
-        painter.rect_filled(r(down, down + up), 1, theme::UP.gamma_multiply(alpha));
+        painter.rect_filled(r(0.0, down), 1, theme::incoming().gamma_multiply(alpha));
+        painter.rect_filled(
+            r(down, down + up),
+            1,
+            theme::outgoing().gamma_multiply(alpha),
+        );
     }
     if let Some(p) = plan {
         painter.hline(
             plot.x_range(),
             y_of(p),
-            Stroke::new(1.0, MUTED.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::muted().gamma_multiply(0.7)),
         );
         painter.text(
             Pos2::new(plot.right() - 4.0, y_of(p) - 2.0),
             Align2::RIGHT_BOTTOM,
             format!("plan {} Mbps", mbps(p)),
             FontId::proportional(11.0),
-            MUTED,
+            theme::muted(),
         );
     }
     if let Some(s) = hovered {
         let x = x_of(s.at);
         let mut rows = vec![
             (
-                theme::DOWN,
+                theme::incoming(),
                 format!(
                     "Download: {}",
                     s.down.map_or("–".into(), |v| format!("{} Mbps", mbps(v)))
                 ),
             ),
             (
-                theme::UP,
+                theme::outgoing(),
                 format!(
                     "Upload: {}",
                     s.up.map_or("–".into(), |v| format!("{} Mbps", mbps(v)))
@@ -698,7 +716,7 @@ fn speed_bars(ui: &mut Ui, speeds: &[SpeedPoint], start: u64, end: u64, plan: Op
         ];
         if let Some(b) = s.bloat_ms {
             rows.push((
-                MUTED,
+                theme::muted(),
                 format!(
                     "Extra delay under load: {} (grade {})",
                     ms(b),
@@ -737,7 +755,7 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
             painter.rect_filled(
                 row,
                 CornerRadius::same(4),
-                theme::CARD_HOVER.gamma_multiply(0.6),
+                theme::card_hover().gamma_multiply(0.6),
             );
         }
         painter.text(
@@ -745,7 +763,7 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
             Align2::LEFT_CENTER,
             &w.name,
             FontId::proportional(13.0),
-            theme::TEXT,
+            theme::text(),
         );
         let total: f32 = w.steps.iter().sum();
         if w.total.is_none() {
@@ -754,12 +772,12 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
                 Align2::LEFT_CENTER,
                 format!("no successful checks ({} failed)", w.failures),
                 FontId::proportional(12.0),
-                theme::ALERT,
+                theme::alert(),
             );
             continue;
         }
         let mut x = bar_left;
-        for (j, (_, color)) in STEPS.iter().enumerate() {
+        for (j, (_, color)) in steps().iter().enumerate() {
             let seg = w.steps[j] / scale * bar_w;
             if seg > 0.0 {
                 painter.rect_filled(
@@ -781,7 +799,7 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
             text,
             FontId::proportional(12.0),
             if level == Level::Ok {
-                MUTED
+                theme::muted()
             } else {
                 level_color(level)
             },
@@ -789,7 +807,7 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
     }
     if let Some(w) = hovered {
         let mut text = format!("{}\n{}\n", w.name, w.url);
-        for (j, (name, _)) in STEPS.iter().enumerate() {
+        for (j, (name, _)) in steps().iter().enumerate() {
             text.push_str(&format!("\n{name}: {}", ms(w.steps[j])));
         }
         if let Some(t) = &w.total {
@@ -816,7 +834,7 @@ fn web_breakdown(ui: &mut Ui, web: &[WebSeries], bands: Bands) {
     }
     ui.horizontal_wrapped(|ui| {
         ui.add_space(label_w);
-        for (name, color) in STEPS {
+        for (name, color) in steps() {
             widgets::dot(ui, color);
             ui.label(widgets::small(name));
             ui.add_space(6.0);
@@ -1024,7 +1042,7 @@ impl App {
                 .enumerate()
                 .map(|(i, t)| Series {
                     label: row_label(t),
-                    color: PALETTE[i % PALETTE.len()],
+                    color: palette()[i % 8],
                     points: t.avg.clone(),
                 })
                 .collect();
@@ -1066,7 +1084,7 @@ impl App {
                 card_title(ui, "Packet loss", "95th percentile per window");
                 let series = [Series {
                     label: "Internet targets".into(),
-                    color: theme::ACCENT,
+                    color: theme::accent(),
                     points: d.loss_p95.clone(),
                 }];
                 line_chart(
@@ -1097,7 +1115,7 @@ impl App {
                     .enumerate()
                     .map(|(i, t)| Series {
                         label: row_label(t),
-                        color: PALETTE[i % PALETTE.len()],
+                        color: palette()[i % 8],
                         points: t.jitter.clone(),
                     })
                     .collect();
@@ -1135,7 +1153,7 @@ impl App {
                 ui,
                 &[
                     (
-                        theme::DOWN,
+                        theme::incoming(),
                         format!(
                             "Download {}",
                             d.down
@@ -1143,7 +1161,7 @@ impl App {
                         ),
                     ),
                     (
-                        theme::UP,
+                        theme::outgoing(),
                         format!(
                             "Upload {}",
                             d.up.map_or("–".into(), |s| format!("{} Mbps avg", mbps(s.avg)))
@@ -1178,7 +1196,7 @@ impl App {
                 .enumerate()
                 .map(|(i, w)| Series {
                     label: w.name.clone(),
-                    color: PALETTE[i % PALETTE.len()],
+                    color: palette()[i % 8],
                     points: w.points.iter().map(|p| (p.at, p.total)).collect(),
                 })
                 .collect();
@@ -1293,7 +1311,7 @@ fn summary_grid(ui: &mut Ui, d: &Dashboard, q: &quality::Config) {
                     RichText::new(h)
                         .size(12.0)
                         .family(theme::semibold())
-                        .color(MUTED),
+                        .color(theme::muted()),
                 );
             }
             ui.end_row();
@@ -1304,7 +1322,7 @@ fn summary_grid(ui: &mut Ui, d: &Dashboard, q: &quality::Config) {
                         let colored = |v: f32| {
                             let l = level(v);
                             RichText::new(fmt(v)).color(if l == Level::Ok {
-                                theme::TEXT
+                                theme::text()
                             } else {
                                 level_color(l)
                             })
@@ -1318,7 +1336,7 @@ fn summary_grid(ui: &mut Ui, d: &Dashboard, q: &quality::Config) {
                     }
                     None => {
                         for _ in 0..6 {
-                            ui.label(RichText::new("–").color(FAINT));
+                            ui.label(RichText::new("–").color(theme::faint()));
                         }
                     }
                 }
@@ -1367,7 +1385,7 @@ pub(super) fn web_settings(ui: &mut Ui, q: &mut quality::Config, new: &mut (Stri
                 ui.add_sized(
                     [340.0, 24.0],
                     egui::TextEdit::singleline(&mut t.url)
-                        .text_color_opt((!valid).then_some(theme::WARNING)),
+                        .text_color_opt((!valid).then_some(theme::warning())),
                 );
                 if ui.small_button("Remove").clicked() {
                     remove = Some(i);
@@ -1441,13 +1459,13 @@ fn level_pair(
     unit: &str,
 ) {
     field(ui, label, |ui| {
-        ui.label(RichText::new("amber").color(theme::WARNING).size(12.0));
+        ui.label(RichText::new("amber").color(theme::warning()).size(12.0));
         ui.add(
             egui::Slider::new(warn, range.0..=range.1)
                 .logarithmic(true)
                 .suffix(unit),
         );
-        ui.label(RichText::new("red").color(theme::ALERT).size(12.0));
+        ui.label(RichText::new("red").color(theme::alert()).size(12.0));
         ui.add(
             egui::Slider::new(critical, range.0..=range.1)
                 .logarithmic(true)
@@ -1513,7 +1531,7 @@ pub(super) fn threshold_settings(ui: &mut Ui, q: &mut quality::Config) {
             field(ui, label, |ui| {
                 ui.label(
                     RichText::new("amber below")
-                        .color(theme::WARNING)
+                        .color(theme::warning())
                         .size(12.0),
                 );
                 ui.add(
@@ -1521,7 +1539,7 @@ pub(super) fn threshold_settings(ui: &mut Ui, q: &mut quality::Config) {
                         .logarithmic(true)
                         .suffix(" Mbps"),
                 );
-                ui.label(RichText::new("red below").color(theme::ALERT).size(12.0));
+                ui.label(RichText::new("red below").color(theme::alert()).size(12.0));
                 ui.add(
                     egui::Slider::new(critical, 0.5..=2000.0)
                         .logarithmic(true)

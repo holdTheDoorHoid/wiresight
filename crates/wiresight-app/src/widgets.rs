@@ -11,7 +11,7 @@ use crate::columns::TableColumn;
 use crate::format;
 pub use crate::icons::Program;
 use crate::prefs::LiveStyle;
-use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
+use crate::theme::{self, RADIUS, icon};
 use wiresight_collect::Pattern;
 
 /// One measurement of machine-wide network throughput.
@@ -56,8 +56,8 @@ pub struct GraphExtras<'a> {
 
 pub fn card_frame() -> Frame {
     Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, BORDER))
+        .fill(theme::card())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(RADIUS))
         .inner_margin(Margin::same(16))
 }
@@ -67,11 +67,11 @@ pub fn card<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn muted(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(MUTED)
+    RichText::new(text).color(theme::muted())
 }
 
 pub fn small(text: impl Into<String>) -> RichText {
-    RichText::new(text).color(MUTED).size(12.0)
+    RichText::new(text).color(theme::muted()).size(12.0)
 }
 
 pub fn strong(text: impl Into<String>) -> RichText {
@@ -82,7 +82,7 @@ pub fn strong(text: impl Into<String>) -> RichText {
 pub fn caption(ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(text.to_uppercase())
-            .color(FAINT)
+            .color(theme::faint())
             .size(11.0)
             .family(theme::semibold()),
     );
@@ -246,14 +246,14 @@ pub fn traffic_graph(
         painter.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, BORDER.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.7)),
         );
         painter.text(
             Pos2::new(plot.left() - 10.0, y),
             Align2::RIGHT_CENTER,
             format::rate(value),
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
 
@@ -263,7 +263,7 @@ pub fn traffic_graph(
             Align2::CENTER_CENTER,
             "Collecting…",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
         return None;
     }
@@ -285,7 +285,7 @@ pub fn traffic_graph(
                     Pos2::new(x_of(b.at), plot.bottom()),
                 ),
                 0,
-                theme::DEEP.gamma_multiply(0.55),
+                theme::deep().gamma_multiply(0.55),
             );
         }
     }
@@ -296,7 +296,7 @@ pub fn traffic_graph(
                 Pos2::new(x_of(last.at), plot.bottom()),
             ),
             0,
-            theme::DEEP.gamma_multiply(0.55),
+            theme::deep().gamma_multiply(0.55),
         );
     }
     /// Colour, the rate drawn, and whether it is the upload.
@@ -329,7 +329,7 @@ pub fn traffic_graph(
                 clip.hline(
                     plot.x_range(),
                     middle,
-                    Stroke::new(1.0, MUTED.gamma_multiply(0.5)),
+                    Stroke::new(1.0, theme::muted().gamma_multiply(0.5)),
                 );
             }
         }
@@ -379,7 +379,7 @@ pub fn traffic_graph(
         painter.vline(
             x,
             plot.y_range(),
-            Stroke::new(1.5, theme::TEXT.gamma_multiply(0.8)),
+            Stroke::new(1.5, theme::text().gamma_multiply(0.8)),
         );
     }
     let nearest_to = |x: f32| {
@@ -414,7 +414,7 @@ pub fn traffic_graph(
             painter.vline(
                 x,
                 plot.y_range(),
-                Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
+                Stroke::new(1.0, theme::muted().gamma_multiply(0.6)),
             );
             if extras.style != LiveStyle::Columns {
                 painter.circle_filled(Pos2::new(x, y_at(sample.down, false)), 3.5, theme::down());
@@ -441,7 +441,7 @@ pub fn traffic_graph(
 /// A read-out box beside `x` at the top of `plot`, flipping to the left
 /// near the right edge.
 pub(crate) fn hover_tip(painter: &egui::Painter, plot: Rect, x: f32, text: String) {
-    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::text());
     let size = galley.size() + Vec2::new(20.0, 14.0);
     let left = if x + 12.0 + size.x > plot.right() {
         (x - 12.0 - size.x).max(plot.left() - 60.0)
@@ -449,21 +449,24 @@ pub(crate) fn hover_tip(painter: &egui::Painter, plot: Rect, x: f32, text: Strin
         x + 12.0
     };
     let tip = Rect::from_min_size(Pos2::new(left, plot.top() + 8.0), size);
-    painter.rect_filled(tip, CornerRadius::same(8), theme::SURFACE);
+    painter.rect_filled(tip, CornerRadius::same(8), theme::surface());
     painter.rect_stroke(
         tip,
         CornerRadius::same(8),
-        Stroke::new(1.0, BORDER),
+        Stroke::new(1.0, theme::border()),
         StrokeKind::Inside,
     );
-    painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
+    painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::text());
 }
 
 /// Horizontal bar showing `fraction` of the available width.
 pub fn bar(ui: &mut Ui, fraction: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
-    ui.painter()
-        .rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.6));
+    ui.painter().rect_filled(
+        rect,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.6),
+    );
     let mut filled = rect;
     filled.set_width(rect.width() * fraction.clamp(0.0, 1.0));
     ui.painter()
@@ -474,7 +477,11 @@ pub fn bar(ui: &mut Ui, fraction: f32, color: Color32) {
 /// the direction. `sort` is the column and whether it sorts descending.
 pub fn sort_header<C: TableColumn>(ui: &mut Ui, col: C, sort: &mut (C, bool), has_icons: bool) {
     let active = sort.0 == col;
-    let color = if active { theme::TEXT } else { MUTED };
+    let color = if active {
+        theme::text()
+    } else {
+        theme::muted()
+    };
     let mut job = egui::text::LayoutJob::default();
     job.append(
         col.heading(),
@@ -491,7 +498,7 @@ pub fn sort_header<C: TableColumn>(ui: &mut Ui, col: C, sort: &mut (C, bool), ha
         job.append(
             glyph,
             if col.heading().is_empty() { 0.0 } else { 5.0 },
-            egui::TextFormat::simple(FontId::new(9.0, family), theme::ACCENT),
+            egui::TextFormat::simple(FontId::new(9.0, family), theme::accent()),
         );
     }
     let label = egui::Label::new(job)
@@ -542,7 +549,7 @@ pub fn column_menu<C: TableColumn>(
                     let mut on = visible.contains(&col);
                     let mut text = RichText::new(col.label());
                     if col.needs_traffic() && !traffic {
-                        text = text.color(FAINT);
+                        text = text.color(theme::faint());
                     }
                     let response = ui
                         .add_enabled(col != fixed, egui::Checkbox::new(&mut on, text))
@@ -571,7 +578,11 @@ pub fn column_menu<C: TableColumn>(
 pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.35));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.35),
+    );
     let n = down.len().min(up.len());
     if n == 0 {
         return response;
@@ -612,10 +623,10 @@ pub fn sparkline(ui: &mut Ui, down: &[f32], up: &[f32], size: Vec2) -> egui::Res
 /// Colour for a usage pattern.
 pub fn pattern_color(pattern: Pattern) -> Color32 {
     match pattern {
-        Pattern::Sustained => theme::WARNING,
-        Pattern::Intermittent => theme::ACCENT,
-        Pattern::Spiky => theme::UP,
-        Pattern::Quiet => FAINT,
+        Pattern::Sustained => theme::warning(),
+        Pattern::Intermittent => theme::accent(),
+        Pattern::Spiky => theme::outgoing(),
+        Pattern::Quiet => theme::faint(),
     }
 }
 
@@ -630,7 +641,11 @@ pub fn pattern_badge(ui: &mut Ui, pattern: Pattern) {
 pub fn split_bar(ui: &mut Ui, fraction: f32, down: f64, up: f64) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 6.0), Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.6));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.6),
+    );
     let total = (down + up).max(f64::MIN_POSITIVE);
     let filled = rect.width() * fraction.clamp(0.0, 1.0);
     let down_width = filled * (down / total) as f32;
@@ -639,8 +654,8 @@ pub fn split_bar(ui: &mut Ui, fraction: f32, down: f64, up: f64) {
     let mut u = rect;
     u.set_left(rect.left() + down_width);
     u.set_width(filled - down_width);
-    painter.rect_filled(d, CornerRadius::same(3), theme::DOWN);
-    painter.rect_filled(u, CornerRadius::same(3), theme::UP);
+    painter.rect_filled(d, CornerRadius::same(3), theme::incoming());
+    painter.rect_filled(u, CornerRadius::same(3), theme::outgoing());
 }
 
 /// Card shown where per-program traffic would be, explaining why it is
@@ -648,13 +663,13 @@ pub fn split_bar(ui: &mut Ui, fraction: f32, down: f64, up: f64) {
 pub fn traffic_unavailable(ui: &mut Ui, reason: &str) -> bool {
     let mut restart = false;
     Frame::new()
-        .fill(theme::WARNING.gamma_multiply(0.08))
-        .stroke(Stroke::new(1.0, theme::WARNING.gamma_multiply(0.4)))
+        .fill(theme::warning().gamma_multiply(0.08))
+        .stroke(Stroke::new(1.0, theme::warning().gamma_multiply(0.4)))
         .corner_radius(CornerRadius::same(8))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.label(strong("Per-program traffic is off").color(theme::WARNING));
+            ui.label(strong("Per-program traffic is off").color(theme::warning()));
             ui.add(
                 egui::Label::new(muted(format!(
                     "{reason} Windows only reports which program sent or received each \
@@ -674,7 +689,7 @@ pub fn traffic_unavailable(ui: &mut Ui, reason: &str) -> bool {
 /// A rate, or a dash when it is zero.
 pub fn rate_text(rate: f64) -> RichText {
     if rate < 1.0 {
-        RichText::new("–").color(FAINT)
+        RichText::new("–").color(theme::faint())
     } else {
         RichText::new(format::rate(rate))
     }
@@ -683,7 +698,7 @@ pub fn rate_text(rate: f64) -> RichText {
 /// A byte count, or a dash when it is zero.
 pub fn bytes_text(bytes: u64) -> RichText {
     if bytes == 0 {
-        RichText::new("–").color(FAINT)
+        RichText::new("–").color(theme::faint())
     } else {
         RichText::new(format::bytes(bytes))
     }
@@ -724,11 +739,11 @@ pub fn program_icon_sized<'a>(ui: &mut Ui, program: impl Into<Program<'a>>, side
         _ => {
             // A neutral window: frame with a title bar.
             let r = rect.shrink(side * 0.1);
-            let stroke = Stroke::new(1.0, FAINT);
+            let stroke = Stroke::new(1.0, theme::faint());
             ui.painter().rect(
                 r,
                 CornerRadius::same(2),
-                FAINT.gamma_multiply(0.15),
+                theme::faint().gamma_multiply(0.15),
                 stroke,
                 StrokeKind::Inside,
             );

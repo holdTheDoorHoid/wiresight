@@ -21,7 +21,7 @@ use wiresight_collect::quality::{
 
 use crate::app::{App, View};
 use crate::format;
-use crate::theme::{self, BORDER, FAINT, MUTED};
+use crate::theme;
 use crate::widgets::{self, card};
 use wiresight_collect::alerting::{External, ExternalKind};
 
@@ -150,10 +150,10 @@ impl Page {
 
 fn tone_color(tone: Tone) -> Color32 {
     match tone {
-        Tone::Good => theme::OK,
-        Tone::Neutral => theme::NOTICE,
-        Tone::Warning => theme::WARNING,
-        Tone::Bad => theme::ALERT,
+        Tone::Good => theme::ok(),
+        Tone::Neutral => theme::notice(),
+        Tone::Warning => theme::warning(),
+        Tone::Bad => theme::alert(),
     }
 }
 
@@ -199,7 +199,7 @@ pub(super) fn pct(fraction: f32) -> String {
 }
 
 pub(super) fn dash() -> RichText {
-    RichText::new("–").color(FAINT)
+    RichText::new("–").color(theme::faint())
 }
 
 fn opt_ms(v: Option<f32>) -> RichText {
@@ -210,7 +210,7 @@ pub(super) fn heading(text: &str) -> RichText {
     RichText::new(text)
         .size(12.0)
         .family(theme::semibold())
-        .color(MUTED)
+        .color(theme::muted())
 }
 
 pub(super) fn card_title(ui: &mut Ui, title: &str, note: &str) {
@@ -256,18 +256,18 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 /// Good-to-bad colour for a position 0 (bad) to 1 (good).
 pub(super) fn quality_color(t: f32) -> Color32 {
     if t < 0.5 {
-        lerp_color(theme::ALERT, theme::WARNING, t * 2.0)
+        lerp_color(theme::alert(), theme::warning(), t * 2.0)
     } else {
-        lerp_color(theme::WARNING, theme::OK, (t - 0.5) * 2.0)
+        lerp_color(theme::warning(), theme::ok(), (t - 0.5) * 2.0)
     }
 }
 
 fn grade_color(grade: Grade) -> Color32 {
     match grade {
-        Grade::APlus | Grade::A => theme::OK,
-        Grade::B => theme::DOWN,
-        Grade::C => theme::WARNING,
-        Grade::D | Grade::F => theme::ALERT,
+        Grade::APlus | Grade::A => theme::ok(),
+        Grade::B => theme::incoming(),
+        Grade::C => theme::warning(),
+        Grade::D | Grade::F => theme::alert(),
     }
 }
 
@@ -322,7 +322,7 @@ fn time_chart(
         painter.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, BORDER.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.7)),
         );
         let text = if max < 10.0 {
             format!("{value:.1} {unit}")
@@ -334,7 +334,7 @@ fn time_chart(
             Align2::RIGHT_CENTER,
             text,
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
     // Day ticks at local midnight, thinned to fit.
@@ -359,7 +359,7 @@ fn time_chart(
         painter.vline(
             x,
             plot.y_range(),
-            Stroke::new(1.0, BORDER.gamma_multiply(0.4)),
+            Stroke::new(1.0, theme::border().gamma_multiply(0.4)),
         );
         if n % every == 0 {
             let l = qtime::local(t, tz);
@@ -373,7 +373,7 @@ fn time_chart(
                 Align2::LEFT_TOP,
                 label,
                 FontId::proportional(11.0),
-                FAINT,
+                theme::faint(),
             );
         }
         t += 86_400;
@@ -386,7 +386,7 @@ fn time_chart(
             Align2::CENTER_CENTER,
             "No results in this period yet",
             FontId::proportional(13.0),
-            FAINT,
+            theme::faint(),
         );
         return;
     }
@@ -396,14 +396,14 @@ fn time_chart(
         clip.hline(
             plot.x_range(),
             y,
-            Stroke::new(1.0, MUTED.gamma_multiply(0.7)),
+            Stroke::new(1.0, theme::muted().gamma_multiply(0.7)),
         );
         clip.text(
             Pos2::new(plot.right() - 4.0, y - 2.0),
             Align2::RIGHT_BOTTOM,
             label,
             FontId::proportional(11.0),
-            MUTED,
+            theme::muted(),
         );
     }
     for s in series {
@@ -439,7 +439,7 @@ fn time_chart(
             painter.vline(
                 x,
                 plot.y_range(),
-                Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
+                Stroke::new(1.0, theme::muted().gamma_multiply(0.6)),
             );
             let mut text = when(t, qtime::offset_at(t));
             for s in series {
@@ -455,7 +455,7 @@ fn time_chart(
                     text.push_str(&format!("\n{}: {value} {unit}", s.label));
                 }
             }
-            let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+            let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::text());
             let size = galley.size() + Vec2::new(20.0, 14.0);
             let left = if x + 12.0 + size.x > plot.right() {
                 x - 12.0 - size.x
@@ -463,14 +463,14 @@ fn time_chart(
                 x + 12.0
             };
             let tip = Rect::from_min_size(Pos2::new(left, plot.top() + 4.0), size);
-            painter.rect_filled(tip, CornerRadius::same(8), theme::SURFACE);
+            painter.rect_filled(tip, CornerRadius::same(8), theme::surface());
             painter.rect_stroke(
                 tip,
                 CornerRadius::same(8),
-                Stroke::new(1.0, BORDER),
+                Stroke::new(1.0, theme::border()),
                 StrokeKind::Inside,
             );
-            painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
+            painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::text());
         }
     }
     // Legend.
@@ -493,13 +493,17 @@ fn loss_strip(ui: &mut Ui, buckets: &[Bucket], start: u64, end: u64) {
         Pos2::new(full.left() + 56.0, full.top() + 2.0),
         Pos2::new(full.right() - 8.0, full.bottom() - 2.0),
     );
-    painter.rect_filled(plot, CornerRadius::same(3), BORDER.gamma_multiply(0.25));
+    painter.rect_filled(
+        plot,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.25),
+    );
     painter.text(
         Pos2::new(plot.left() - 8.0, plot.center().y),
         Align2::RIGHT_CENTER,
         "loss",
         FontId::proportional(11.0),
-        FAINT,
+        theme::faint(),
     );
     let span = end.saturating_sub(start).max(1) as f32;
     let width = (plot.width() / buckets.len().max(1) as f32).max(1.0);
@@ -511,9 +515,9 @@ fn loss_strip(ui: &mut Ui, buckets: &[Bucket], start: u64, end: u64) {
         let x = plot.left() + (b.start.saturating_sub(start)) as f32 / span * plot.width();
         let h = (loss / 0.1).clamp(0.08, 1.0) * plot.height();
         let color = if loss >= 0.99 {
-            theme::ALERT
+            theme::alert()
         } else {
-            theme::WARNING
+            theme::warning()
         };
         painter.rect_filled(
             Rect::from_min_max(
@@ -558,7 +562,7 @@ fn heatmap_view(ui: &mut Ui, map: &Heatmap, higher_is_better: bool, unit: &str, 
             Align2::LEFT_CENTER,
             *name,
             FontId::proportional(11.5),
-            MUTED,
+            theme::muted(),
         );
         for hour in 0..24 {
             let rect = Rect::from_min_size(
@@ -571,8 +575,8 @@ fn heatmap_view(ui: &mut Ui, map: &Heatmap, higher_is_better: bool, unit: &str, 
                     let t = if hi > lo { (v - lo) / (hi - lo) } else { 1.0 };
                     quality_color(if higher_is_better { t } else { 1.0 - t })
                 }
-                _ if cell.samples > 0 => BORDER.gamma_multiply(0.9),
-                _ => BORDER.gamma_multiply(0.4),
+                _ if cell.samples > 0 => theme::border().gamma_multiply(0.9),
+                _ => theme::border().gamma_multiply(0.4),
             };
             painter.rect_filled(rect, CornerRadius::same(3), color);
         }
@@ -590,7 +594,7 @@ fn heatmap_view(ui: &mut Ui, map: &Heatmap, higher_is_better: bool, unit: &str, 
                 format!("{hour}h")
             },
             FontId::proportional(11.0),
-            FAINT,
+            theme::faint(),
         );
     }
     if let Some(pointer) = response.hover_pos() {
@@ -706,7 +710,7 @@ fn dip_list(ui: &mut Ui, dips: &[Dip], what: &str, higher_is_better: bool) {
             )
         };
         ui.horizontal(|ui| {
-            widgets::dot(ui, theme::WARNING);
+            widgets::dot(ui, theme::warning());
             ui.label(text);
         });
     }
@@ -810,7 +814,7 @@ impl App {
         ui.add_space(10.0);
         if let Some(e) = &self.internet_page.error {
             ui.label(
-                RichText::new(format!("Internet tests could not start: {e}")).color(theme::ALERT),
+                RichText::new(format!("Internet tests could not start: {e}")).color(theme::alert()),
             );
             return;
         }
@@ -899,7 +903,7 @@ impl App {
                         c.max_mb,
                         if c.upload { "" } else { " (download only)" }
                     ))
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
                 );
             }
             ui.separator();
@@ -921,7 +925,7 @@ impl App {
         if !self.prefs.quality.enabled {
             let mut open = false;
             ui.horizontal_wrapped(|ui| {
-                widgets::dot(ui, FAINT);
+                widgets::dot(ui, theme::faint());
                 ui.label(widgets::muted(
                     "Scheduled tests are off: nothing is sent unless you press Run test now.",
                 ));
@@ -954,7 +958,7 @@ impl App {
             })
             .collect();
         ui.horizontal_wrapped(|ui| {
-            widgets::dot(ui, theme::OK);
+            widgets::dot(ui, theme::ok());
             ui.label(widgets::muted(if parts.is_empty() {
                 "Scheduled tests are on, but every test type is off.".to_owned()
             } else {
@@ -997,7 +1001,7 @@ impl App {
                     )));
                 });
             });
-            widgets::bar(ui, running.fraction, theme::ACCENT);
+            widgets::bar(ui, running.fraction, theme::accent());
             if let Some(live) = running.live {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -1019,20 +1023,20 @@ impl App {
                         "Download",
                         live.down_mbps
                             .map_or("–".into(), |v| format!("{} Mbps", mbps(v))),
-                        theme::DOWN,
+                        theme::incoming(),
                     );
                     big(
                         ui,
                         "Upload",
                         live.up_mbps
                             .map_or("–".into(), |v| format!("{} Mbps", mbps(v))),
-                        theme::UP,
+                        theme::outgoing(),
                     );
                     big(
                         ui,
                         "Delay now",
                         live.latency_ms.map_or("–".into(), ms),
-                        theme::TEXT,
+                        theme::text(),
                     );
                 });
             }
@@ -1060,9 +1064,9 @@ impl App {
                 _ => ("–".into(), "no speed tests yet".into()),
             };
             let color = match s.plan_ratio {
-                Some(r) if r < 0.5 => theme::ALERT,
-                Some(r) if r < 0.8 => theme::WARNING,
-                _ => theme::TEXT,
+                Some(r) if r < 0.5 => theme::alert(),
+                Some(r) if r < 0.8 => theme::warning(),
+                _ => theme::text(),
             };
             widgets::stat(&mut columns[0], "Average speed", &value, &detail, color);
 
@@ -1076,7 +1080,7 @@ impl App {
                 (
                     "Down".to_owned(),
                     "the connection is down now".to_owned(),
-                    theme::ALERT,
+                    theme::alert(),
                 )
             } else if week.is_empty() {
                 (
@@ -1086,14 +1090,18 @@ impl App {
                     } else {
                         "needs ping tests".into()
                     },
-                    if l.runs > 0 { theme::OK } else { theme::TEXT },
+                    if l.runs > 0 {
+                        theme::ok()
+                    } else {
+                        theme::text()
+                    },
                 )
             } else {
                 let longest = week.iter().map(|o| o.duration(now)).max().unwrap_or(0);
                 (
                     week.len().to_string(),
                     format!("longest {}", duration_text(longest)),
-                    theme::WARNING,
+                    theme::warning(),
                 )
             };
             widgets::stat(&mut columns[1], "Outages this week", &value, &detail, color);
@@ -1113,7 +1121,13 @@ impl App {
                 ),
                 None => ("–".into(), "no DNS test yet".into()),
             };
-            widgets::stat(&mut columns[2], "Fastest DNS", &value, &detail, theme::TEXT);
+            widgets::stat(
+                &mut columns[2],
+                "Fastest DNS",
+                &value,
+                &detail,
+                theme::text(),
+            );
         });
         ui.add_space(8.0);
         // The Speed tab has the longer delay and speed charts.
@@ -1130,7 +1144,7 @@ impl App {
         let series = [
             Series {
                 label: "Download".into(),
-                color: theme::DOWN,
+                color: theme::incoming(),
                 points: points
                     .iter()
                     .filter_map(|p| Some((p.at, p.down?)))
@@ -1139,7 +1153,7 @@ impl App {
             },
             Series {
                 label: "Upload".into(),
-                color: theme::UP,
+                color: theme::outgoing(),
                 points: points.iter().filter_map(|p| Some((p.at, p.up?))).collect(),
                 dots: true,
             },
@@ -1174,7 +1188,7 @@ impl App {
                     Some(m) => format!("Mbps average, median {} down, {} tests", mbps(m), s.tests),
                     None => "no tests in this period".into(),
                 };
-                widgets::stat(&mut columns[column], label, &value, &detail, theme::TEXT);
+                widgets::stat(&mut columns[column], label, &value, &detail, theme::text());
             }
             let (value, detail) = match report.speed_30d.plan_share {
                 Some(share) => (
@@ -1192,7 +1206,7 @@ impl App {
                 "Meeting your plan",
                 &value,
                 &detail,
-                theme::TEXT,
+                theme::text(),
             );
             let latest = report.speeds.iter().rev().find(|p| p.grade.is_some());
             let (value, detail, color) = match latest.and_then(|p| Some((p.grade?, p.bloat_ms?))) {
@@ -1201,7 +1215,7 @@ impl App {
                     format!("+{} under load, latest test", ms(b)),
                     grade_color(g),
                 ),
-                None => ("–".into(), "needs a speed test".into(), theme::TEXT),
+                None => ("–".into(), "needs a speed test".into(), theme::text()),
             };
             widgets::stat(&mut columns[3], "Bufferbloat", &value, &detail, color);
         });
@@ -1266,10 +1280,10 @@ impl App {
                         let Some(s) = r.speed() else { continue };
                         ui.label(when(r.at, r.tz));
                         ui.label(s.down_mbps.map_or_else(dash, |v| {
-                            RichText::new(format!("{} Mbps", mbps(v))).color(theme::DOWN)
+                            RichText::new(format!("{} Mbps", mbps(v))).color(theme::incoming())
                         }));
                         ui.label(s.up_mbps.map_or_else(dash, |v| {
-                            RichText::new(format!("{} Mbps", mbps(v))).color(theme::UP)
+                            RichText::new(format!("{} Mbps", mbps(v))).color(theme::outgoing())
                         }));
                         ui.label(opt_ms(s.idle.and_then(|l| l.typical())));
                         let loaded = [s.loaded_down, s.loaded_up]
@@ -1537,7 +1551,7 @@ impl App {
             {
                 ui.label(
                     widgets::small("Both addresses must start with https://.")
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                 );
             }
         }
@@ -1699,7 +1713,8 @@ impl App {
                 }
             } else {
                 ui.label(
-                    RichText::new("Delete every saved internet test result?").color(theme::WARNING),
+                    RichText::new("Delete every saved internet test result?")
+                        .color(theme::warning()),
                 );
                 if ui.button("Delete").clicked() {
                     if let Some(s) = &page.service {
@@ -1864,19 +1879,19 @@ fn latency_chart(ui: &mut Ui, report: &Report, now: u64) {
     let series = [
         Series {
             label: "Internet".into(),
-            color: theme::ACCENT,
+            color: theme::accent(),
             points: pick(|b| b.internet_ms),
             dots: false,
         },
         Series {
             label: "Your router".into(),
-            color: theme::DOWN,
+            color: theme::incoming(),
             points: pick(|b| b.gateway_ms),
             dots: false,
         },
         Series {
             label: "Jitter".into(),
-            color: theme::UP,
+            color: theme::outgoing(),
             points: pick(|b| b.jitter_ms),
             dots: false,
         },
@@ -1898,21 +1913,21 @@ fn internet_latency(ui: &mut Ui, report: &Report) {
                 "median; 95% of runs under {}",
                 opt_text_ms(l.internet_p95_ms)
             ),
-            theme::TEXT,
+            theme::text(),
         );
         widgets::stat(
             &mut columns[1],
             "Your router",
             &opt_text_ms(l.gateway_ms),
             &format!("loss {}", l.gateway_loss.map_or("–".into(), pct)),
-            theme::TEXT,
+            theme::text(),
         );
         widgets::stat(
             &mut columns[2],
             "Provider's first router",
             &opt_text_ms(l.provider_ms),
             "median, 7 days",
-            theme::TEXT,
+            theme::text(),
         );
         widgets::stat(
             &mut columns[3],
@@ -1923,7 +1938,7 @@ fn internet_latency(ui: &mut Ui, report: &Report) {
                 opt_text_ms(l.jitter_ms),
                 d.loss.map_or("–".into(), pct)
             ),
-            theme::TEXT,
+            theme::text(),
         );
     });
     ui.add_space(8.0);
@@ -1960,7 +1975,7 @@ fn internet_latency(ui: &mut Ui, report: &Report) {
                     ui.label(widgets::strong(t.name.as_str()));
                     ui.label(match &t.address {
                         Some(a) => RichText::new(a.as_str()).monospace(),
-                        None => RichText::new("not found").color(FAINT),
+                        None => RichText::new("not found").color(theme::faint()),
                     });
                     ui.label(widgets::small(match t.role {
                         Role::Gateway => "home",
@@ -1983,9 +1998,9 @@ fn internet_latency(ui: &mut Ui, report: &Report) {
                         dash()
                     } else {
                         RichText::new(pct(loss)).color(if loss > 0.0 {
-                            theme::WARNING
+                            theme::warning()
                         } else {
-                            theme::TEXT
+                            theme::text()
                         })
                     });
                     ui.label(widgets::small(format!("{} of {}", l.received, l.sent)));
@@ -1998,7 +2013,7 @@ fn internet_latency(ui: &mut Ui, report: &Report) {
                 opt_text_ms(run.dns_ms)
             ))),
             Some(false) => ui.label(
-                widgets::small("This PC's DNS server did not answer.").color(theme::WARNING),
+                widgets::small("This PC's DNS server did not answer.").color(theme::warning()),
             ),
             None => ui.label(widgets::small("DNS was not checked.")),
         };
@@ -2102,7 +2117,7 @@ fn internet_dns(ui: &mut Ui, report: &Report) {
                     ui.label(widgets::strong(r.name.as_str()));
                     ui.label(RichText::new(r.address.as_str()).monospace());
                     if r.unreachable {
-                        ui.label(RichText::new("unreachable").color(FAINT))
+                        ui.label(RichText::new("unreachable").color(theme::faint()))
                             .on_hover_text(
                                 "No answer at all. For IPv6 addresses this usually means this \
                                  network has no IPv6.",
@@ -2114,22 +2129,22 @@ fn internet_dns(ui: &mut Ui, report: &Report) {
                         ui.label(opt_ms(r.cached_ms));
                         ui.label(RichText::new(pct(r.reliability)).color(
                             if r.reliability < 0.98 {
-                                theme::WARNING
+                                theme::warning()
                             } else {
-                                theme::TEXT
+                                theme::text()
                             },
                         ));
                     }
                     ui.label(widgets::small(r.runs.to_string()));
                     ui.horizontal(|ui| {
                         if r.system {
-                            widgets::badge(ui, "Yours now", theme::ACCENT);
+                            widgets::badge(ui, "Yours now", theme::accent());
                         }
                         if r.hijack {
-                            widgets::badge(ui, "Invents answers", theme::ALERT);
+                            widgets::badge(ui, "Invents answers", theme::alert());
                         }
                         if i == 0 && !r.hijack && !r.unreachable {
-                            widgets::badge(ui, "Fastest", theme::OK);
+                            widgets::badge(ui, "Fastest", theme::ok());
                         }
                     });
                     ui.end_row();
@@ -2147,12 +2162,12 @@ fn internet_dns(ui: &mut Ui, report: &Report) {
         ui.set_min_width(ui.available_width());
         card_title(ui, "Lookup time over 30 days", "new names, per test");
         let palette = [
-            theme::OK,
-            theme::ACCENT,
-            theme::UP,
-            theme::DOWN,
-            theme::WARNING,
-            theme::NOTICE,
+            theme::ok(),
+            theme::accent(),
+            theme::outgoing(),
+            theme::incoming(),
+            theme::warning(),
+            theme::notice(),
         ];
         let series: Vec<Series> = report
             .dns_history
@@ -2203,7 +2218,7 @@ fn internet_route(ui: &mut Ui, report: &Report) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.add_space(4.0);
-                    widgets::dot(ui, theme::NOTICE);
+                    widgets::dot(ui, theme::notice());
                 });
                 ui.add(egui::Label::new(finding).wrap());
             });
@@ -2223,13 +2238,13 @@ fn internet_route(ui: &mut Ui, report: &Report) {
                     ui.label(hop.ttl.to_string());
                     ui.label(match &hop.address {
                         Some(a) => RichText::new(a.as_str()).monospace(),
-                        None => RichText::new("no reply").color(FAINT),
+                        None => RichText::new("no reply").color(theme::faint()),
                     });
                     let color = match hop.role {
-                        HopRole::Local => theme::DOWN,
-                        HopRole::Provider => theme::WARNING,
-                        HopRole::Internet => theme::ACCENT,
-                        HopRole::Unknown => FAINT,
+                        HopRole::Local => theme::incoming(),
+                        HopRole::Provider => theme::warning(),
+                        HopRole::Internet => theme::accent(),
+                        HopRole::Unknown => theme::faint(),
                     };
                     ui.label(RichText::new(role_phrase(hop.role)).color(color).size(12.5));
                     let l = hop.latency;
@@ -2288,13 +2303,13 @@ fn internet_outages(ui: &mut Ui, report: &Report) {
                                     "ongoing, {}",
                                     duration_text(o.duration(now))
                                 ))
-                                .color(theme::ALERT),
+                                .color(theme::alert()),
                             ),
                         };
                         let color = match o.kind {
-                            OutageKind::Local => theme::DOWN,
-                            OutageKind::Provider => theme::WARNING,
-                            OutageKind::Dns => theme::NOTICE,
+                            OutageKind::Local => theme::incoming(),
+                            OutageKind::Provider => theme::warning(),
+                            OutageKind::Dns => theme::notice(),
                         };
                         ui.label(RichText::new(o.kind.label()).color(color))
                             .on_hover_text(o.kind.explain());
@@ -2349,14 +2364,16 @@ fn field(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 /// "What this sends" note under a test's settings.
 pub(super) fn sends(ui: &mut Ui, text: &str) {
     egui::Frame::new()
-        .fill(theme::NOTICE.gamma_multiply(0.07))
+        .fill(theme::notice().gamma_multiply(0.07))
         .corner_radius(CornerRadius::same(6))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.add(
-                egui::Label::new(widgets::small(format!("What it sends: {text}")).color(MUTED))
-                    .wrap(),
+                egui::Label::new(
+                    widgets::small(format!("What it sends: {text}")).color(theme::muted()),
+                )
+                .wrap(),
             );
         });
 }
@@ -2467,7 +2484,7 @@ fn resolver_editor(ui: &mut Ui, resolvers: &mut Vec<Resolver>, new: &mut (String
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut r.address)
                             .desired_width(220.0)
-                            .text_color_opt(ip.is_none().then_some(theme::WARNING)),
+                            .text_color_opt(ip.is_none().then_some(theme::warning())),
                     );
                     if let Some(known) = ip.and_then(quality::catalog::public_resolver) {
                         let mut tip = known.note.to_owned();
@@ -2542,7 +2559,7 @@ mod tests {
         assert_eq!(mbps(8.25), "8.2");
         assert_eq!(pct(0.0012), "0.1%");
         assert_eq!(pct(0.85), "85%");
-        assert_eq!(quality_color(1.0), theme::OK);
-        assert_eq!(quality_color(0.0), theme::ALERT);
+        assert_eq!(quality_color(1.0), theme::ok());
+        assert_eq!(quality_color(0.0), theme::alert());
     }
 }

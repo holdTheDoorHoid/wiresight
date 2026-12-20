@@ -20,7 +20,7 @@ use wiresight_core::{Finding, RuleId, Severity, Snapshot};
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, BORDER, CARD};
+use crate::theme;
 use crate::views::settings::{field, section, sub};
 use crate::widgets;
 
@@ -514,7 +514,7 @@ impl App {
                             "Snoozed, {} left",
                             format::age(until.saturating_sub(now).max(60))
                         ))
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                     )
                     .on_hover_text(
                         "Pop-ups, notifications, sounds and flashing are held back. Alerts are \
@@ -798,7 +798,7 @@ impl App {
         let status = self.monitor_status();
         if let Some(e) = &self.alert_state.monitor.start_error {
             ui.label(
-                widgets::small(format!("The monitors could not start: {e}")).color(theme::ALERT),
+                widgets::small(format!("The monitors could not start: {e}")).color(theme::alert()),
             );
         }
         let note = |ui: &mut Ui, text: String| {
@@ -953,7 +953,7 @@ impl App {
         if let Some(e) = &self.alert_state.monitor.event_log_error {
             ui.label(
                 widgets::small(format!("The event log could not be written: {e}"))
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
             );
         }
     }
@@ -1123,7 +1123,7 @@ impl App {
                     widgets::card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            widgets::dot(ui, theme::OK);
+                            widgets::dot(ui, theme::ok());
                             ui.label("No alerts yet.");
                         });
                         ui.label(widgets::small(
@@ -1149,11 +1149,11 @@ impl App {
                             ui.label(if event.acknowledged {
                                 title
                             } else {
-                                title.color(theme::TEXT)
+                                title.color(theme::text())
                             });
                             ui.label(widgets::muted(event.rule_name.as_str()));
                             if !event.acknowledged {
-                                widgets::dot(ui, theme::ACCENT);
+                                widgets::dot(ui, theme::accent());
                             }
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(widgets::small(format!(
@@ -1201,7 +1201,7 @@ impl App {
                     widgets::card(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            widgets::dot(ui, theme::OK);
+                            widgets::dot(ui, theme::ok());
                             ui.label("No running program matches any of the warning signs.");
                         });
                         ui.label(widgets::small(
@@ -1213,8 +1213,8 @@ impl App {
                 for group in flagged {
                     let color = theme::severity_color(group.worst);
                     let frame = egui::Frame::new()
-                        .fill(CARD)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .fill(theme::card())
+                        .stroke(Stroke::new(1.0, theme::border()))
                         .corner_radius(CornerRadius::same(theme::RADIUS))
                         .inner_margin(egui::Margin {
                             left: 20,
@@ -1388,9 +1388,9 @@ impl App {
                     });
                 });
                 let sentence = RichText::new(rule.sentence()).color(if rule.enabled {
-                    theme::MUTED
+                    theme::muted()
                 } else {
-                    theme::FAINT
+                    theme::faint()
                 });
                 ui.add(egui::Label::new(sentence).wrap());
                 if rule.trigger.needs_traffic() && !measuring {
@@ -1399,7 +1399,7 @@ impl App {
                             "Needs per-program traffic: restart as administrator for this \
                              rule to work.",
                         )
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                     );
                 }
                 if editing != Some(rule.id) {
@@ -1522,7 +1522,7 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(
                     widgets::small("No rule responds to watched countries yet.")
-                        .color(theme::WARNING),
+                        .color(theme::warning()),
                 );
                 if ui.small_button("Add one").clicked() {
                     let id = config.next_id();

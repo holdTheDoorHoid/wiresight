@@ -13,7 +13,7 @@ use wiresight_collect::{Handle, UsageRow, VtStatus};
 use wiresight_core::{APP_NAME, Severity, Snapshot};
 
 use crate::prefs::{Prefs, UsageWindow};
-use crate::theme::{self, ACCENT, BG, BORDER, FAINT, MUTED, SURFACE, TEXT, icon};
+use crate::theme::{self, icon};
 use crate::views::settings::Section;
 use crate::widgets::{self, Sample};
 
@@ -180,9 +180,9 @@ impl App {
         screenshots: Option<PathBuf>,
         start_hidden: bool,
     ) -> Result<Self, String> {
-        let has_icons = theme::install(&cc.egui_ctx);
-        let ctx = cc.egui_ctx.clone();
         let prefs = Prefs::load();
+        let has_icons = theme::install(&cc.egui_ctx, prefs.appearance.theme);
+        let ctx = cc.egui_ctx.clone();
         let collector = wiresight_collect::spawn(
             Duration::from_secs_f32(prefs.refresh_secs),
             prefs.collector.clone(),
@@ -515,21 +515,25 @@ impl App {
         );
         let label_width = ui
             .painter()
-            .layout_no_wrap(view.label().to_owned(), label_font.clone(), TEXT)
+            .layout_no_wrap(view.label().to_owned(), label_font.clone(), theme::text())
             .size()
             .x;
         let width = (label_width + 26.0).max(70.0);
         let (rect, response) = ui.allocate_exact_size(Vec2::new(width, 56.0), Sense::click());
         let painter = ui.painter();
         if selected {
-            painter.rect_filled(rect, CornerRadius::same(10), ACCENT.gamma_multiply(0.30));
+            painter.rect_filled(
+                rect,
+                CornerRadius::same(10),
+                theme::accent().gamma_multiply(0.30),
+            );
         } else if response.hovered() {
-            painter.rect_filled(rect, CornerRadius::same(10), theme::CARD_HOVER);
+            painter.rect_filled(rect, CornerRadius::same(10), theme::card_hover());
         }
         let color = if selected || response.hovered() {
-            Color32::WHITE
+            theme::text()
         } else {
-            MUTED
+            theme::muted()
         };
         let label_y = if self.has_icons {
             painter.text(
@@ -537,7 +541,11 @@ impl App {
                 egui::Align2::CENTER_CENTER,
                 view.icon(),
                 FontId::new(18.0, theme::icons()),
-                if selected { theme::ACCENT_LIGHT } else { color },
+                if selected {
+                    theme::accent_light()
+                } else {
+                    color
+                },
             );
             rect.top() + 41.0
         } else {
@@ -583,9 +591,9 @@ impl App {
             .filter(|g| g.worst >= Severity::Warning)
             .count();
         let attention = if alerts > 0 {
-            Some((alerts + unread, theme::ALERT))
+            Some((alerts + unread, theme::alert()))
         } else {
-            Some((warnings + unread, theme::WARNING))
+            Some((warnings + unread, theme::warning()))
         };
 
         ui.horizontal_centered(|ui| {
@@ -594,7 +602,7 @@ impl App {
             ui.add_space(6.0);
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
             let p = ui.painter();
-            p.rect_filled(rect, CornerRadius::same(8), theme::UP);
+            p.rect_filled(rect, CornerRadius::same(8), theme::outgoing());
             p.rect_filled(
                 egui::Rect::from_min_max(rect.min, egui::pos2(rect.right(), rect.center().y)),
                 CornerRadius {
@@ -603,7 +611,7 @@ impl App {
                     sw: 0,
                     se: 0,
                 },
-                theme::DOWN,
+                theme::incoming(),
             );
             let y = rect.center().y;
             p.line(
@@ -638,14 +646,14 @@ impl App {
                 let measuring = self.snapshot.traffic_source.is_measuring();
                 let (color, tip) = if measuring {
                     (
-                        theme::OK,
+                        theme::ok(),
                         "Measuring traffic: running as administrator, so traffic is counted \
                          per program and per connection."
                             .to_owned(),
                     )
                 } else {
                     (
-                        theme::WARNING,
+                        theme::warning(),
                         match &self.snapshot.traffic_source {
                             wiresight_core::TrafficSource::Unavailable { reason } => {
                                 format!("Traffic per program is off: {reason}")
@@ -661,7 +669,7 @@ impl App {
                         |ui| {
                             ui.spacing_mut().item_spacing.y = 2.0;
                             ui.horizontal(|ui| {
-                                widgets::dot(ui, theme::OK);
+                                widgets::dot(ui, theme::ok());
                                 ui.label(widgets::small("Local only"));
                             })
                             .response
@@ -715,9 +723,9 @@ impl App {
                     let hint = if self.has_icons {
                         RichText::new(format!("{}   Search", icon::SEARCH))
                             .family(theme::icons())
-                            .color(FAINT)
+                            .color(theme::faint())
                     } else {
-                        RichText::new("Search").color(FAINT)
+                        RichText::new("Search").color(theme::faint())
                     };
                     ui.add(
                         egui::TextEdit::singleline(&mut self.search)
@@ -775,8 +783,8 @@ impl App {
             .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -24.0))
             .show(ctx, |ui| {
                 Frame::new()
-                    .fill(theme::CARD_HOVER)
-                    .stroke(egui::Stroke::new(1.0, BORDER))
+                    .fill(theme::card_hover())
+                    .stroke(egui::Stroke::new(1.0, theme::border()))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::symmetric(14, 9))
                     .show(ui, |ui| ui.label(text.as_str()));
@@ -809,7 +817,7 @@ impl eframe::App for App {
             .show_separator_line(false)
             .frame(
                 Frame::new()
-                    .fill(SURFACE)
+                    .fill(theme::surface())
                     .inner_margin(Margin::symmetric(12, 8)),
             )
             .show(ui, |ui| self.nav(ui));
@@ -827,14 +835,18 @@ impl eframe::App for App {
                 .exact_size(384.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::new().fill(SURFACE).inner_margin(Margin::same(20)))
+                .frame(
+                    Frame::new()
+                        .fill(theme::surface())
+                        .inner_margin(Margin::same(20)),
+                )
                 .show(ui, |ui| self.detail(ui, pid));
         }
 
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
-                    .fill(BG)
+                    .fill(theme::bg())
                     .inner_margin(Margin::symmetric(26, 22)),
             )
             .show(ui, |ui| match self.view {

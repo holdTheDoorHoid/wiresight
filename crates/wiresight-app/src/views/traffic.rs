@@ -16,7 +16,7 @@ use crate::charts;
 use crate::columns::{TableColumn, UsageCol};
 use crate::format;
 use crate::prefs::{ChartStyle, UsageWindow};
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, Program, card};
@@ -274,12 +274,12 @@ pub(crate) fn now_list(ui: &mut Ui, rows: &[NowRow], limit: usize) -> Option<u32
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
                             RichText::new(format!("↑ {}", format::rate(row.up)))
-                                .color(theme::UP)
+                                .color(theme::outgoing())
                                 .size(12.0),
                         );
                         ui.label(
                             RichText::new(format!("↓ {}", format::rate(row.down)))
-                                .color(theme::DOWN)
+                                .color(theme::incoming())
                                 .size(12.0),
                         );
                     });
@@ -320,7 +320,7 @@ pub(crate) fn over_time_list(ui: &mut Ui, rows: &[UsageRow], limit: usize) -> Op
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
                         RichText::new(format::bytes(row.total()))
-                            .color(MUTED)
+                            .color(theme::muted())
                             .size(12.5),
                     );
                     widgets::pattern_badge(ui, row.pattern);
@@ -508,7 +508,7 @@ impl App {
                 }
                 if let Some(e) = &self.restart_error {
                     ui.label(
-                        RichText::new(format!("Could not restart: {e}")).color(theme::WARNING),
+                        RichText::new(format!("Could not restart: {e}")).color(theme::warning()),
                     );
                 }
                 if !measuring {
@@ -529,14 +529,14 @@ impl App {
                         "Downloaded",
                         &format::bytes(down),
                         &phrase,
-                        theme::DOWN,
+                        theme::incoming(),
                     );
                     widgets::stat(
                         &mut columns[1],
                         "Uploaded",
                         &format::bytes(up),
                         &phrase,
-                        theme::UP,
+                        theme::outgoing(),
                     );
                     widgets::stat(
                         &mut columns[2],
@@ -545,7 +545,7 @@ impl App {
                         &busiest.map_or(String::new(), |b| {
                             format!("{:.0}% of the traffic", b.share * 100.0)
                         }),
-                        theme::TEXT,
+                        theme::text(),
                     );
                     widgets::stat(
                         &mut columns[3],
@@ -553,9 +553,9 @@ impl App {
                         &sustained.to_string(),
                         "busy most of the window",
                         if sustained > 0 {
-                            theme::WARNING
+                            theme::warning()
                         } else {
-                            theme::TEXT
+                            theme::text()
                         },
                     );
                 });
@@ -728,7 +728,7 @@ impl App {
                             "Showing {} only",
                             charts::range_text(start, end, chart.tz_minutes)
                         ))
-                        .color(theme::ACCENT_LIGHT),
+                        .color(theme::accent_light()),
                     );
                     if ui.small_button("Show the whole span").clicked() {
                         picked = None;
@@ -826,12 +826,12 @@ impl App {
                                 UsageCol::Down => table::cell(
                                     ui,
                                     col,
-                                    widgets::bytes_text(r.total_down).color(theme::DOWN),
+                                    widgets::bytes_text(r.total_down).color(theme::incoming()),
                                 ),
                                 UsageCol::Up => table::cell(
                                     ui,
                                     col,
-                                    widgets::bytes_text(r.total_up).color(theme::UP),
+                                    widgets::bytes_text(r.total_up).color(theme::outgoing()),
                                 ),
                                 UsageCol::Total => {
                                     table::cell(ui, col, widgets::bytes_text(r.total()))
@@ -839,7 +839,8 @@ impl App {
                                 UsageCol::Share => table::cell(
                                     ui,
                                     col,
-                                    RichText::new(format!("{:.1}%", r.share * 100.0)).color(MUTED),
+                                    RichText::new(format!("{:.1}%", r.share * 100.0))
+                                        .color(theme::muted()),
                                 ),
                                 UsageCol::Average => {
                                     table::cell(ui, col, widgets::rate_text(r.average))
@@ -849,7 +850,7 @@ impl App {
                                     ui,
                                     col,
                                     RichText::new(format!("{:.0}%", r.active_share * 100.0))
-                                        .color(MUTED),
+                                        .color(theme::muted()),
                                 ),
                             });
                         }
@@ -983,7 +984,7 @@ impl App {
                                 RichText::new(label)
                                     .size(12.0)
                                     .family(theme::semibold())
-                                    .color(MUTED),
+                                    .color(theme::muted()),
                             );
                         });
                     }
@@ -995,7 +996,7 @@ impl App {
                             ui.add(
                                 egui::Label::new(match &h.host {
                                     Some(name) => RichText::new(name.as_str()),
-                                    None => RichText::new("–").color(FAINT),
+                                    None => RichText::new("–").color(theme::faint()),
                                 })
                                 .truncate(),
                             );
@@ -1018,16 +1019,16 @@ impl App {
                         });
                         row.col(|ui| {
                             let (text, color) = match h.scope {
-                                AddrScope::Public => ("Internet", theme::ACCENT),
-                                AddrScope::Local => ("Local network", theme::DOWN),
-                                _ => ("This PC", FAINT),
+                                AddrScope::Public => ("Internet", theme::accent()),
+                                AddrScope::Local => ("Local network", theme::incoming()),
+                                _ => ("This PC", theme::faint()),
                             };
                             ui.label(RichText::new(text).color(color));
                         });
                         for text in [&brief.country, &brief.org] {
                             row.col(|ui| {
                                 let label = if text.is_empty() {
-                                    RichText::new("–").color(FAINT)
+                                    RichText::new("–").color(theme::faint())
                                 } else {
                                     RichText::new(text.as_str())
                                 };
@@ -1046,7 +1047,7 @@ impl App {
                             }
                             let text = h.programs.join(", ");
                             let response = ui.add(
-                                egui::Label::new(RichText::new(text).color(MUTED))
+                                egui::Label::new(RichText::new(text).color(theme::muted()))
                                     .truncate()
                                     .sense(Sense::click()),
                             );
@@ -1063,7 +1064,7 @@ impl App {
                         row.col(|ui| {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.label(if h.connections == 0 {
-                                    RichText::new("–").color(FAINT)
+                                    RichText::new("–").color(theme::faint())
                                 } else {
                                     RichText::new(h.connections.to_string())
                                 });
@@ -1071,15 +1072,15 @@ impl App {
                         });
                         let t = h.traffic;
                         for text in [
-                            t.map(|t| widgets::rate_text(t.down_per_sec).color(theme::DOWN)),
-                            t.map(|t| widgets::rate_text(t.up_per_sec).color(theme::UP)),
+                            t.map(|t| widgets::rate_text(t.down_per_sec).color(theme::incoming())),
+                            t.map(|t| widgets::rate_text(t.up_per_sec).color(theme::outgoing())),
                             t.map(|t| widgets::bytes_text(t.total())),
                         ] {
                             row.col(|ui| {
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    ui.label(
-                                        text.unwrap_or_else(|| RichText::new("–").color(FAINT)),
-                                    );
+                                    ui.label(text.unwrap_or_else(|| {
+                                        RichText::new("–").color(theme::faint())
+                                    }));
                                 });
                             });
                         }
@@ -1120,7 +1121,7 @@ pub(crate) fn adapters(ui: &mut Ui, snapshot: &Snapshot) {
                         RichText::new(heading)
                             .size(12.0)
                             .family(theme::semibold())
-                            .color(MUTED),
+                            .color(theme::muted()),
                     );
                 }
                 ui.end_row();
@@ -1132,7 +1133,8 @@ pub(crate) fn adapters(ui: &mut Ui, snapshot: &Snapshot) {
                     let name = if adapter.counted {
                         RichText::new(adapter.name.as_str())
                     } else {
-                        RichText::new(format!("{} (not counted)", adapter.name)).color(FAINT)
+                        RichText::new(format!("{} (not counted)", adapter.name))
+                            .color(theme::faint())
                     };
                     ui.label(name).on_hover_text(format!("MAC {}", adapter.mac));
                     ui.label(format!(
@@ -1149,7 +1151,7 @@ pub(crate) fn adapters(ui: &mut Ui, snapshot: &Snapshot) {
                         .collect::<Vec<_>>()
                         .join(", ");
                     ui.add(
-                        egui::Label::new(RichText::new(addresses).color(MUTED).size(12.0))
+                        egui::Label::new(RichText::new(addresses).color(theme::muted()).size(12.0))
                             .truncate(),
                     );
                     ui.end_row();
@@ -1208,17 +1210,26 @@ fn group_table(
                         let text = match col {
                             BreakCol::Name => RichText::new(r.label.as_str()),
                             BreakCol::Detail if r.detail.is_empty() => {
-                                RichText::new("–").color(FAINT)
+                                RichText::new("–").color(theme::faint())
                             }
-                            BreakCol::Detail => RichText::new(r.detail.as_str()).color(MUTED),
-                            BreakCol::Count => RichText::new(r.count.to_string()).color(MUTED),
-                            BreakCol::Programs => RichText::new(r.programs.join(", ")).color(MUTED),
-                            BreakCol::Down => widgets::bytes_text(r.total_down).color(theme::DOWN),
-                            BreakCol::Up => widgets::bytes_text(r.total_up).color(theme::UP),
+                            BreakCol::Detail => {
+                                RichText::new(r.detail.as_str()).color(theme::muted())
+                            }
+                            BreakCol::Count => {
+                                RichText::new(r.count.to_string()).color(theme::muted())
+                            }
+                            BreakCol::Programs => {
+                                RichText::new(r.programs.join(", ")).color(theme::muted())
+                            }
+                            BreakCol::Down => {
+                                widgets::bytes_text(r.total_down).color(theme::incoming())
+                            }
+                            BreakCol::Up => {
+                                widgets::bytes_text(r.total_up).color(theme::outgoing())
+                            }
                             BreakCol::Total => widgets::bytes_text(r.total()),
-                            BreakCol::Share => {
-                                RichText::new(format!("{:.1}%", r.share * 100.0)).color(MUTED)
-                            }
+                            BreakCol::Share => RichText::new(format!("{:.1}%", r.share * 100.0))
+                                .color(theme::muted()),
                         };
                         if col == BreakCol::Programs
                             && let Some(first) = r.programs.first()

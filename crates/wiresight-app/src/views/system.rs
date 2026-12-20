@@ -10,7 +10,7 @@ use wiresight_core::{CpuUse, DiskUse, GpuUse, MemoryUse, Reading, Snapshot};
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, BORDER, FAINT, MUTED};
+use crate::theme;
 use crate::widgets::{self, card};
 
 /// Which part of the Processes page is shown.
@@ -66,9 +66,9 @@ const ROW: f32 = 20.0;
 
 fn load_color(percent: f32, normal: Color32) -> Color32 {
     if percent >= 95.0 {
-        theme::ALERT
+        theme::alert()
     } else if percent >= 80.0 {
-        theme::WARNING
+        theme::warning()
     } else {
         normal
     }
@@ -115,7 +115,7 @@ fn meter_row(
         Align2::LEFT_CENTER,
         label,
         font.clone(),
-        MUTED,
+        theme::muted(),
     );
     let painter = ui.painter();
     painter.text(
@@ -123,7 +123,7 @@ fn meter_row(
         Align2::RIGHT_CENTER,
         value,
         font,
-        theme::TEXT,
+        theme::text(),
     );
     let bar = Rect::from_min_max(
         Pos2::new(rect.left() + label_width, rect.center().y - 3.0),
@@ -132,7 +132,11 @@ fn meter_row(
             rect.center().y + 3.0,
         ),
     );
-    painter.rect_filled(bar, CornerRadius::same(3), BORDER.gamma_multiply(0.6));
+    painter.rect_filled(
+        bar,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.6),
+    );
     let mut filled = bar;
     filled.set_width(bar.width() * fraction.clamp(0.0, 1.0));
     painter.rect_filled(filled, CornerRadius::same(3), color);
@@ -143,7 +147,11 @@ fn meter_row(
 fn history_chart(ui: &mut Ui, values: &[f32], max: f32, color: Color32, size: Vec2) {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, CornerRadius::same(3), BORDER.gamma_multiply(0.35));
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(3),
+        theme::border().gamma_multiply(0.35),
+    );
     if values.len() < 2 || max <= 0.0 {
         return;
     }
@@ -196,7 +204,7 @@ fn not_ready<T>(ui: &mut Ui, reading: &Reading<T>) -> bool {
             true
         }
         Reading::Unavailable(why) => {
-            ui.label(widgets::strong("Not available").color(MUTED));
+            ui.label(widgets::strong("Not available").color(theme::muted()));
             ui.add(egui::Label::new(widgets::small(why.as_str())).wrap());
             true
         }
@@ -226,13 +234,13 @@ fn cpu_card(ui: &mut Ui, cpu: &Reading<CpuUse>, secs: f32) {
         ui,
         &format!("{:.0} %", cpu.total),
         &format!("{} logical cores", cpu.cores.len()),
-        load_color(cpu.total, theme::ACCENT),
+        load_color(cpu.total, theme::accent()),
     );
     history_chart(
         ui,
         &cpu.total_history,
         100.0,
-        theme::ACCENT,
+        theme::accent(),
         Vec2::new(ui.available_width(), 46.0),
     );
     ui.label(widgets::small(format!(
@@ -250,7 +258,7 @@ fn cpu_card(ui: &mut Ui, cpu: &Reading<CpuUse>, secs: f32) {
                     &core.name,
                     56.0,
                     core.percent / 100.0,
-                    load_color(core.percent, theme::ACCENT),
+                    load_color(core.percent, theme::accent()),
                     &format!("{:.0} %", core.percent),
                     48.0,
                 );
@@ -258,7 +266,7 @@ fn cpu_card(ui: &mut Ui, cpu: &Reading<CpuUse>, secs: f32) {
         }
     });
     ui.add_space(4.0);
-    ui.label(widgets::small(format!("Windows counter: {}", cpu.counter)).color(FAINT));
+    ui.label(widgets::small(format!("Windows counter: {}", cpu.counter)).color(theme::faint()));
 }
 
 fn gauge(ui: &mut Ui, label: &str, part: u64, whole: u64, color: Color32, tip: &str) {
@@ -292,13 +300,13 @@ fn memory_card(ui: &mut Ui, memory: &Reading<MemoryUse>, secs: f32) {
         ui,
         &format::bytes(in_use),
         &format!("in use of {}", format::bytes(m.physical_total)),
-        theme::UP,
+        theme::outgoing(),
     );
     history_chart(
         ui,
         &m.commit_history,
         100.0,
-        theme::UP,
+        theme::outgoing(),
         Vec2::new(ui.available_width(), 46.0),
     );
     ui.label(widgets::small(format!(
@@ -311,7 +319,7 @@ fn memory_card(ui: &mut Ui, memory: &Reading<MemoryUse>, secs: f32) {
         "Committed",
         m.commit_total,
         m.commit_limit,
-        theme::UP,
+        theme::outgoing(),
         "Memory promised to programs, out of physical memory plus page files. \
          Near the limit, programs can fail to start or crash.",
     );
@@ -321,7 +329,7 @@ fn memory_card(ui: &mut Ui, memory: &Reading<MemoryUse>, secs: f32) {
         "Physical",
         in_use,
         m.physical_total,
-        theme::UP,
+        theme::outgoing(),
         "Physical memory (RAM) in use",
     );
     ui.add_space(8.0);
@@ -368,13 +376,13 @@ fn memory_card(ui: &mut Ui, memory: &Reading<MemoryUse>, secs: f32) {
 
 fn disk_row(ui: &mut Ui, disk: &DiskUse) {
     ui.horizontal(|ui| {
-        fixed_text(ui, 150.0, &disk.name, 14.0, theme::TEXT);
+        fixed_text(ui, 150.0, &disk.name, 14.0, theme::text());
         fixed_text(
             ui,
             86.0,
             &format!("{:.0} % busy", disk.active_percent),
             13.0,
-            load_color(disk.active_percent, theme::TEXT),
+            load_color(disk.active_percent, theme::text()),
         )
         .on_hover_text("Share of time the disk was working");
         fixed_text(
@@ -383,9 +391,9 @@ fn disk_row(ui: &mut Ui, disk: &DiskUse) {
             &format!("queue {:.0}", disk.queue),
             13.0,
             if disk.queue >= 2.0 {
-                theme::WARNING
+                theme::warning()
             } else {
-                MUTED
+                theme::muted()
             },
         )
         .on_hover_text(
@@ -397,14 +405,14 @@ fn disk_row(ui: &mut Ui, disk: &DiskUse) {
             120.0,
             &format!("read {}", format::rate(disk.read_per_sec)),
             13.0,
-            theme::DOWN,
+            theme::incoming(),
         );
         fixed_text(
             ui,
             120.0,
             &format!("write {}", format::rate(disk.write_per_sec)),
             13.0,
-            theme::UP,
+            theme::outgoing(),
         );
         let width = ui.available_width().max(60.0);
         widgets::sparkline(
@@ -458,19 +466,19 @@ fn gpu_card(ui: &mut Ui, gpu: &Reading<GpuUse>, secs: f32) {
         .collect();
     for engine in &shown {
         ui.horizontal(|ui| {
-            fixed_text(ui, 150.0, &engine.name, 12.5, MUTED);
+            fixed_text(ui, 150.0, &engine.name, 12.5, theme::muted());
             fixed_text(
                 ui,
                 44.0,
                 &format!("{:.0} %", engine.percent),
                 12.5,
-                load_color(engine.percent, theme::TEXT),
+                load_color(engine.percent, theme::text()),
             );
             history_chart(
                 ui,
                 &engine.history,
                 100.0,
-                theme::OK,
+                theme::ok(),
                 Vec2::new(ui.available_width(), 22.0),
             );
         });
@@ -549,7 +557,7 @@ fn top_gpu_card(ui: &mut Ui, snapshot: &Snapshot) -> Option<u32> {
                     &name,
                     label_width,
                     p.percent / top,
-                    theme::OK,
+                    theme::ok(),
                     &value,
                     130.0,
                 )

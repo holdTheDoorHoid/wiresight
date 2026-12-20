@@ -156,7 +156,7 @@ impl App {
             }
         }
         if let Some((ok, text)) = &state.message {
-            ui.label(widgets::small(text.as_str()).color(if *ok { ALLOW } else { BLOCK }));
+            ui.label(widgets::small(text.as_str()).color(if *ok { allow() } else { block() }));
         }
 
         let mut add = false;
@@ -164,7 +164,7 @@ impl App {
         let mut cancel = false;
         if let Some(preview) = &mut state.preview {
             ui.add_space(6.0);
-            notice(ui, theme::ACCENT, |ui| {
+            notice(ui, theme::accent(), |ui| {
                 ui.label(widgets::strong(format!(
                     "{} — {} in the file, mode {}",
                     program_name(&preview.path),
@@ -178,11 +178,13 @@ impl App {
                     )));
                 }
                 ui.add_space(4.0);
-                ui.label(widgets::small("Add to your rules:").color(MUTED));
+                ui.label(widgets::small("Add to your rules:").color(theme::muted()));
                 for line in outcome_lines(&preview.merge) {
                     ui.label(widgets::small(format!("  • {line}")));
                 }
-                ui.label(widgets::small("Replace your rules, profiles and mode:").color(MUTED));
+                ui.label(
+                    widgets::small("Replace your rules, profiles and mode:").color(theme::muted()),
+                );
                 for line in outcome_lines(&preview.replace) {
                     ui.label(widgets::small(format!("  • {line}")));
                 }
@@ -220,7 +222,7 @@ impl App {
                                      the internet: {}.",
                                     preview.downloads.join(", ")
                                 ))
-                                .color(theme::WARNING),
+                                .color(theme::warning()),
                             );
                         }
                     }
@@ -235,7 +237,7 @@ impl App {
                         add = true;
                     }
                     if ui
-                        .button(RichText::new("Replace my rules…").color(BLOCK))
+                        .button(RichText::new("Replace my rules…").color(block()))
                         .clicked()
                     {
                         replace = true;

@@ -81,8 +81,8 @@ pub(crate) fn card(
     let mut action = None;
     let color = theme::severity_color(event.severity);
     Frame::new()
-        .fill(theme::POPUP)
-        .stroke(Stroke::new(1.0, theme::BORDER))
+        .fill(theme::popup())
+        .stroke(Stroke::new(1.0, theme::border()))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::same(12))
         .show(ui, |ui| {
@@ -102,7 +102,7 @@ pub(crate) fn card(
                         });
                     });
                     let dot = at + Vec2::new(29.0, 29.0);
-                    ui.painter().circle_filled(dot, 7.0, theme::POPUP);
+                    ui.painter().circle_filled(dot, 7.0, theme::popup());
                     ui.painter().circle_filled(dot, 5.5, color);
                 } else {
                     // Round badge in the rating's colour, as in the alert list.
@@ -123,7 +123,7 @@ pub(crate) fn card(
                         ui.label(
                             RichText::new(event.rule_name.as_str())
                                 .size(12.0)
-                                .color(theme::MUTED),
+                                .color(theme::muted()),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if ui
@@ -153,7 +153,7 @@ pub(crate) fn card(
                         egui::Label::new(
                             RichText::new(event.message.as_str())
                                 .size(12.5)
-                                .color(theme::TEXT),
+                                .color(theme::text()),
                         )
                         .truncate(),
                     )
@@ -166,7 +166,7 @@ pub(crate) fn card(
                             }
                             if event.exe.is_some()
                                 && ui
-                                    .button(RichText::new("Block").color(theme::ALERT))
+                                    .button(RichText::new("Block").color(theme::alert()))
                                     .on_hover_text("Stop this program from connecting")
                                     .clicked()
                             {

@@ -19,7 +19,7 @@ use wiresight_core::{Protocol, Severity};
 use crate::app::App;
 use crate::columns::TableColumn;
 use crate::format;
-use crate::theme::{self, FAINT, MUTED, SURFACE, icon};
+use crate::theme::{self, icon};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
 use wiresight_collect::alerting::{External, ExternalKind};
@@ -260,26 +260,28 @@ fn session_text(session: &Session, now: u64, ongoing: bool) -> String {
 
 fn risk_color(risk: Risk) -> Color32 {
     match risk {
-        Risk::High => theme::ALERT,
-        Risk::Medium => theme::WARNING,
-        Risk::Low => theme::NOTICE,
-        Risk::None => FAINT,
+        Risk::High => theme::alert(),
+        Risk::Medium => theme::warning(),
+        Risk::Low => theme::notice(),
+        Risk::None => theme::faint(),
     }
 }
 
 fn event_color(event: &Event) -> Color32 {
-    event.severity().map_or(FAINT, theme::severity_color)
+    event
+        .severity()
+        .map_or(theme::faint(), theme::severity_color)
 }
 
 fn kind_text(view: &DeviceView) -> RichText {
     let guess = &view.guess;
     let text = RichText::new(guess.kind.label());
     match guess.confidence {
-        _ if guess.kind == DeviceKind::Unknown => RichText::new("–").color(FAINT),
+        _ if guess.kind == DeviceKind::Unknown => RichText::new("–").color(theme::faint()),
         discovery::Confidence::Sure => text,
-        discovery::Confidence::Likely => text.color(MUTED),
+        discovery::Confidence::Likely => text.color(theme::muted()),
         discovery::Confidence::Possible => {
-            RichText::new(format!("{}?", guess.kind.label())).color(FAINT)
+            RichText::new(format!("{}?", guess.kind.label())).color(theme::faint())
         }
     }
 }
@@ -294,9 +296,9 @@ fn device_name(view: &DeviceView) -> String {
 
 fn vendor_text(view: &DeviceView) -> RichText {
     match &view.vendor {
-        Some(v) => RichText::new(v.as_str()).color(MUTED),
-        None if view.randomised() => RichText::new("Private address").color(FAINT),
-        None => RichText::new("–").color(FAINT),
+        Some(v) => RichText::new(v.as_str()).color(theme::muted()),
+        None if view.randomised() => RichText::new("Private address").color(theme::faint()),
+        None => RichText::new("–").color(theme::faint()),
     }
 }
 
@@ -349,7 +351,7 @@ fn matches(view: &DeviceView, needle: &str) -> bool {
 
 fn cell_text(view: &DeviceView, col: DevCol, now: u64) -> RichText {
     let d = &view.device;
-    let dash = || RichText::new("–").color(FAINT);
+    let dash = || RichText::new("–").color(theme::faint());
     match col {
         DevCol::Status => RichText::new(""),
         DevCol::Ip => match d.ip {
@@ -368,32 +370,35 @@ fn cell_text(view: &DeviceView, col: DevCol, now: u64) -> RichText {
         }
         DevCol::Vendor => vendor_text(view),
         DevCol::Mac => match d.mac {
-            Some(mac) => RichText::new(mac.to_string()).monospace().color(MUTED),
+            Some(mac) => RichText::new(mac.to_string())
+                .monospace()
+                .color(theme::muted()),
             None => dash(),
         },
         DevCol::Kind => kind_text(view),
         DevCol::State => match d.presence.last() {
             Some(s) if view.online && !d.this_pc && now.saturating_sub(s.start) >= 60 => {
                 RichText::new(format!("Online now · {}", format::age(now - s.start)))
-                    .color(theme::OK)
+                    .color(theme::ok())
             }
-            _ if view.online => RichText::new("Online now").color(theme::OK),
+            _ if view.online => RichText::new("Online now").color(theme::ok()),
             _ if d.last_seen == 0 => dash(),
-            _ => RichText::new(format!("Offline · seen {}", ago(now, d.last_seen))).color(FAINT),
+            _ => RichText::new(format!("Offline · seen {}", ago(now, d.last_seen)))
+                .color(theme::faint()),
         },
-        DevCol::FirstSeen => RichText::new(ago(now, d.first_seen)).color(MUTED),
+        DevCol::FirstSeen => RichText::new(ago(now, d.first_seen)).color(theme::muted()),
         DevCol::LastSeen => {
             if view.online {
-                RichText::new(ago(now, d.last_seen)).color(MUTED)
+                RichText::new(ago(now, d.last_seen)).color(theme::muted())
             } else {
-                RichText::new(ago(now, d.last_seen)).color(FAINT)
+                RichText::new(ago(now, d.last_seen)).color(theme::faint())
             }
         }
         DevCol::Ports => {
             if d.scans.is_empty() {
-                RichText::new("not scanned").color(FAINT)
+                RichText::new("not scanned").color(theme::faint())
             } else if d.ports.is_empty() {
-                RichText::new("none").color(MUTED)
+                RichText::new("none").color(theme::muted())
             } else {
                 let worst = d
                     .ports
@@ -408,7 +413,7 @@ fn cell_text(view: &DeviceView, col: DevCol, now: u64) -> RichText {
                     if worst >= Risk::Medium {
                         risk_color(worst)
                     } else {
-                        theme::TEXT
+                        theme::text()
                     },
                 )
             }
@@ -567,7 +572,7 @@ impl App {
         self.header(ui, "Network", &subtitle, searchable);
 
         if let Some(e) = &self.network_page.start_error {
-            notice(ui, theme::ALERT, "Network discovery could not start", e);
+            notice(ui, theme::alert(), "Network discovery could not start", e);
             return;
         }
         self.toolbar(ui, &view);
@@ -618,7 +623,7 @@ impl App {
                     let scan = ui
                         .add(
                             egui::Button::new(widgets::strong("Scan network"))
-                                .fill(theme::ACCENT.gamma_multiply(0.35)),
+                                .fill(theme::accent().gamma_multiply(0.35)),
                         )
                         .on_hover_text(
                             "Look for every device on your networks: ping and ARP each \
@@ -644,7 +649,7 @@ impl App {
             });
         });
         if let Some(e) = &view.error {
-            ui.label(RichText::new(e.as_str()).color(theme::WARNING));
+            ui.label(RichText::new(e.as_str()).color(theme::warning()));
         }
     }
 
@@ -664,7 +669,11 @@ impl App {
                 .exact_size(384.0)
                 .resizable(false)
                 .show_separator_line(false)
-                .frame(Frame::new().fill(SURFACE).inner_margin(Margin::same(18)))
+                .frame(
+                    Frame::new()
+                        .fill(theme::surface())
+                        .inner_margin(Margin::same(18)),
+                )
                 .show(ui, |ui| {
                     self.device_detail(ui, view, device, now, &mut action)
                 });
@@ -766,11 +775,11 @@ impl App {
                                 row.col(|ui| match col {
                                     DevCol::Status => {
                                         let color = if entry.device.this_pc {
-                                            theme::ACCENT
+                                            theme::accent()
                                         } else if entry.online {
-                                            theme::OK
+                                            theme::ok()
                                         } else {
-                                            FAINT.gamma_multiply(0.6)
+                                            theme::faint().gamma_multiply(0.6)
                                         };
                                         widgets::dot(ui, color);
                                     }
@@ -860,7 +869,7 @@ impl App {
                 });
                 match &page.target_error {
                     Some(e) => {
-                        ui.label(widgets::small(e.as_str()).color(theme::WARNING));
+                        ui.label(widgets::small(e.as_str()).color(theme::warning()));
                     }
                     None => {
                         ui.label(widgets::small(
@@ -989,10 +998,10 @@ impl App {
 
                 ui.horizontal(|ui| {
                     if entry.online {
-                        widgets::dot(ui, theme::OK);
+                        widgets::dot(ui, theme::ok());
                         ui.label(format!("Online, seen {}", ago(now, d.last_seen)));
                     } else {
-                        widgets::dot(ui, FAINT);
+                        widgets::dot(ui, theme::faint());
                         ui.label(widgets::muted(format!(
                             "Offline, last seen {}",
                             ago(now, d.last_seen)
@@ -1085,7 +1094,9 @@ impl App {
                             line(
                                 ui,
                                 "Also",
-                                RichText::new(ip.to_string()).monospace().color(MUTED),
+                                RichText::new(ip.to_string())
+                                    .monospace()
+                                    .color(theme::muted()),
                             );
                         }
                         if let Some(mac) = d.mac {
@@ -1295,9 +1306,9 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             for (color, label) in [
-                (theme::OK, "online"),
-                (OFFLINE, "offline"),
-                (NOT_WATCHING, "not watched"),
+                (theme::ok(), "online"),
+                (offline(), "offline"),
+                (not_watching(), "not watched"),
             ] {
                 let (rect, _) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), Sense::hover());
                 ui.painter().rect_filled(rect, 2.0, color);
@@ -1314,7 +1325,7 @@ impl App {
         for session in d.presence.iter().rev().take(8) {
             let ongoing = entry.online && current.as_ref() == Some(session);
             ui.horizontal(|ui| {
-                widgets::dot(ui, if ongoing { theme::OK } else { FAINT });
+                widgets::dot(ui, if ongoing { theme::ok() } else { theme::faint() });
                 // The address first, from the right, so a long line is cut
                 // short instead of running into it.
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1400,11 +1411,11 @@ impl App {
             let service = discovery::services::lookup(open.port);
             let note = port_note(Protocol::Tcp, open.port);
             ui.horizontal(|ui| {
-                let color = note.map_or(theme::TEXT, |n| {
+                let color = note.map_or(theme::text(), |n| {
                     if n.risk >= Risk::Medium {
                         risk_color(n.risk)
                     } else {
-                        theme::TEXT
+                        theme::text()
                     }
                 });
                 ui.add_sized(
@@ -1432,7 +1443,8 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_space(62.0);
                     ui.label(
-                        widgets::small("newly open since the previous scan").color(theme::WARNING),
+                        widgets::small("newly open since the previous scan")
+                            .color(theme::warning()),
                     );
                 });
             }
@@ -1490,7 +1502,7 @@ impl App {
                     "Reachable from the network",
                     &exposed.len().to_string(),
                     "ports other devices can try to connect to",
-                    theme::TEXT,
+                    theme::text(),
                 );
             });
             ui.allocate_ui(egui::Vec2::new(width, 0.0), |ui| {
@@ -1499,7 +1511,11 @@ impl App {
                     "High risk",
                     &high.to_string(),
                     "remote control, file sharing, databases",
-                    if high > 0 { theme::ALERT } else { theme::OK },
+                    if high > 0 {
+                        theme::alert()
+                    } else {
+                        theme::ok()
+                    },
                 );
             });
             ui.allocate_ui(egui::Vec2::new(width, 0.0), |ui| {
@@ -1509,9 +1525,9 @@ impl App {
                     &medium.to_string(),
                     "development servers, older protocols",
                     if medium > 0 {
-                        theme::WARNING
+                        theme::warning()
                     } else {
-                        theme::OK
+                        theme::ok()
                     },
                 );
             });
@@ -1532,13 +1548,13 @@ impl App {
                 for port in &ports {
                     let color = risk_color(port.risk);
                     let frame = Frame::new()
-                        .fill(theme::CARD)
+                        .fill(theme::card())
                         .stroke(egui::Stroke::new(
                             1.0,
                             if port.risk >= Risk::Medium {
                                 color.gamma_multiply(0.45)
                             } else {
-                                theme::BORDER
+                                theme::border()
                             },
                         ))
                         .corner_radius(egui::CornerRadius::same(8))
@@ -1567,9 +1583,9 @@ impl App {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let exposure = port.exposure.label();
                                 let tint = match port.exposure {
-                                    Exposure::AllNetworks => theme::WARNING,
-                                    Exposure::ThisPcOnly => FAINT,
-                                    Exposure::Addresses(_) => MUTED,
+                                    Exposure::AllNetworks => theme::warning(),
+                                    Exposure::ThisPcOnly => theme::faint(),
+                                    Exposure::Addresses(_) => theme::muted(),
                                 };
                                 ui.label(RichText::new(exposure).color(tint).size(12.0))
                                     .on_hover_text(port.exposure.explain());
@@ -1596,7 +1612,7 @@ impl App {
                                     ui.add(
                                         egui::Label::new(
                                             widgets::small(format!("What to do: {}", note.advice))
-                                                .color(theme::TEXT),
+                                                .color(theme::text()),
                                         )
                                         .wrap(),
                                     );
@@ -1710,7 +1726,7 @@ impl App {
                             let came = matches!(row, Row::Came(..));
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
-                                widgets::dot(ui, if came { theme::OK } else { FAINT });
+                                widgets::dot(ui, if came { theme::ok() } else { theme::faint() });
                                 let ip = s.ip.map_or(String::new(), |ip| format!(" at {ip}"));
                                 let text = if came {
                                     format!("{} came online{ip}", watch_name(d))
@@ -1721,7 +1737,7 @@ impl App {
                                         span_text(s.seconds())
                                     )
                                 };
-                                ui.label(RichText::new(text).color(MUTED));
+                                ui.label(RichText::new(text).color(theme::muted()));
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     let at = if came { s.start } else { s.end };
                                     ui.label(widgets::small(clock(at, now)))
@@ -1932,7 +1948,7 @@ impl App {
         if config.preset == PortPreset::Custom
             && let Err(e) = config.preset.ports(&config.custom_ports)
         {
-            ui.label(widgets::small(e).color(theme::WARNING));
+            ui.label(widgets::small(e).color(theme::warning()));
         }
         ui.checkbox(
             &mut config.banners,
@@ -2030,9 +2046,9 @@ impl App {
         if let Some((ok, text)) = message {
             ui.add(
                 egui::Label::new(widgets::small(text).color(if ok {
-                    theme::OK
+                    theme::ok()
                 } else {
-                    theme::WARNING
+                    theme::warning()
                 }))
                 .wrap(),
             );
@@ -2074,7 +2090,7 @@ impl App {
                     widgets::small(
                         "Press Download registry once; after that Wiresight keeps it up to date.",
                     )
-                    .color(theme::WARNING),
+                    .color(theme::warning()),
                 );
             }
             _ => {}
@@ -2219,9 +2235,13 @@ fn watch_name(view: &DeviceView) -> String {
 }
 
 /// Strip colour for time Wiresight watched and the device was away.
-const OFFLINE: Color32 = Color32::from_rgb(110, 102, 178);
+fn offline() -> Color32 {
+    theme::border()
+}
 /// Strip colour for time nobody was watching.
-const NOT_WATCHING: Color32 = theme::DEEP;
+fn not_watching() -> Color32 {
+    theme::deep()
+}
 
 /// A strip from `from` to `now`: dark where Wiresight was not watching,
 /// lighter where it watched, green where the device was online. Hovering
@@ -2244,12 +2264,12 @@ fn presence_strip(
         let (left, right) = (x(a), x(b));
         egui::Rect::from_x_y_ranges(left..=right.max(left + min), bar.y_range())
     };
-    painter.rect_filled(bar, 4.0, NOT_WATCHING);
+    painter.rect_filled(bar, 4.0, not_watching());
     for &(a, b) in watched {
-        painter.rect_filled(band(a, b, 1.0), 0.0, OFFLINE);
+        painter.rect_filled(band(a, b, 1.0), 0.0, offline());
     }
     for &(a, b) in online {
-        painter.rect_filled(band(a, b, 2.0), 0.0, theme::OK);
+        painter.rect_filled(band(a, b, 2.0), 0.0, theme::ok());
     }
 
     // Marks every six hours, or at each midnight, in local time.
@@ -2263,7 +2283,7 @@ fn presence_strip(
         let px = x(t);
         painter.line_segment(
             [egui::pos2(px, bar.top()), egui::pos2(px, bar.bottom())],
-            egui::Stroke::new(1.0, theme::BG.gamma_multiply(0.8)),
+            egui::Stroke::new(1.0, theme::bg().gamma_multiply(0.8)),
         );
         let local = qtime::local(t, qtime::offset_at(t));
         // Hours sit on their mark; a day's name sits in the middle of it.
@@ -2282,7 +2302,7 @@ fn presence_strip(
                 egui::Align2::CENTER_TOP,
                 label,
                 font.clone(),
-                FAINT,
+                theme::faint(),
             );
         }
         mark += step;
@@ -2308,7 +2328,7 @@ fn presence_strip(
                 egui::pos2(pos.x, bar.top()),
                 egui::pos2(pos.x, bar.bottom()),
             ],
-            egui::Stroke::new(1.0, theme::TEXT),
+            egui::Stroke::new(1.0, theme::text()),
         );
         response.on_hover_text(format!("{}: {state}", clock(t, now)));
     }
@@ -2341,7 +2361,14 @@ fn progress_bar(ui: &mut Ui, p: &ProgressView, queued: usize) {
 
 fn network_card(ui: &mut Ui, network: &LocalNetwork, view: &NetworkView) {
     ui.horizontal(|ui| {
-        widgets::dot(ui, if network.included { theme::OK } else { FAINT });
+        widgets::dot(
+            ui,
+            if network.included {
+                theme::ok()
+            } else {
+                theme::faint()
+            },
+        );
         ui.label(widgets::strong(network.adapter.as_str()).size(15.0));
         ui.label(widgets::muted(network.kind));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

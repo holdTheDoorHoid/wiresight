@@ -13,7 +13,7 @@ use wiresight_core::{ProcessEntry, Snapshot, Socket};
 
 use crate::app::App;
 use crate::format;
-use crate::theme::{self, FAINT, MUTED};
+use crate::theme;
 use crate::views::history::ConnTab;
 use crate::views::remote;
 use crate::views::traffic::UsageTab;
@@ -262,7 +262,7 @@ pub(crate) fn program_list(
             ui.painter().rect_filled(
                 rect,
                 egui::CornerRadius::same(6),
-                theme::CARD_HOVER.gamma_multiply(if is_open { 0.5 } else { 0.8 }),
+                theme::card_hover().gamma_multiply(if is_open { 0.5 } else { 0.8 }),
             );
         }
         let cols = columns(rect);
@@ -283,7 +283,7 @@ pub(crate) fn program_list(
         };
         ui.painter().add(egui::Shape::convex_polygon(
             points,
-            MUTED,
+            theme::muted(),
             egui::Stroke::NONE,
         ));
         put(ui, cols[0], false, |ui| {
@@ -319,12 +319,12 @@ pub(crate) fn program_list(
             } else {
                 ui.label(
                     RichText::new(format!("↑ {}", format::rate(row.up_now)))
-                        .color(theme::UP)
+                        .color(theme::outgoing())
                         .size(12.0),
                 );
                 ui.label(
                     RichText::new(format!("↓ {}", format::rate(row.down_now)))
-                        .color(theme::DOWN)
+                        .color(theme::incoming())
                         .size(12.0),
                 );
             }
@@ -339,7 +339,7 @@ pub(crate) fn program_list(
         put(ui, cols[5], true, |ui| {
             let n = row.sockets.len();
             ui.label(if n == 0 {
-                RichText::new("none").color(FAINT)
+                RichText::new("none").color(theme::faint())
             } else {
                 RichText::new(n.to_string())
             });
@@ -394,7 +394,7 @@ fn columns(row: egui::Rect) -> [egui::Rect; 6] {
 }
 
 fn heading(ui: &mut Ui, text: &str) {
-    ui.label(widgets::small(text).color(MUTED));
+    ui.label(widgets::small(text).color(theme::muted()));
 }
 
 /// Draw into one cell, its content to the left or right.
@@ -421,7 +421,7 @@ fn opened(
 ) -> Option<ListAction> {
     let mut action = None;
     egui::Frame::new()
-        .fill(theme::CARD_HOVER.gamma_multiply(0.5))
+        .fill(theme::card_hover().gamma_multiply(0.5))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin {
             left: 34,
@@ -481,7 +481,7 @@ fn opened(
                 .striped(false)
                 .show(ui, |ui| {
                     for text in ["Talks to", "Where", "Network", "Port", "State", "Right now"] {
-                        ui.label(widgets::small(text).color(MUTED));
+                        ui.label(widgets::small(text).color(theme::muted()));
                     }
                     ui.end_row();
                     let mut sockets: Vec<usize> = row.sockets.clone();
@@ -546,21 +546,21 @@ fn connection_row(
             }
             let brief = remote::brief(intel, ip);
             ui.label(if brief.country.is_empty() {
-                RichText::new("–").color(FAINT)
+                RichText::new("–").color(theme::faint())
             } else {
-                RichText::new(brief.country).color(MUTED)
+                RichText::new(brief.country).color(theme::muted())
             });
         }
         None => {
-            ui.label(RichText::new("Waiting for others to connect").color(MUTED));
-            ui.label(RichText::new("–").color(FAINT));
+            ui.label(RichText::new("Waiting for others to connect").color(theme::muted()));
+            ui.label(RichText::new("–").color(theme::faint()));
         }
     }
     let (reach, color) = crate::views::connections::reach(socket);
     ui.label(RichText::new(reach).color(color));
     let port = socket.remote.map_or(socket.local.port(), |r| r.port());
-    ui.label(RichText::new(format!("{} {port}", socket.protocol.label())).color(MUTED));
-    ui.label(RichText::new(socket.state_label()).color(MUTED));
+    ui.label(RichText::new(format!("{} {port}", socket.protocol.label())).color(theme::muted()));
+    ui.label(RichText::new(socket.state_label()).color(theme::muted()));
     match info.and_then(|i| i.traffic).filter(|_| measuring) {
         Some(t) if t.rate() >= 1.0 => {
             ui.label(
