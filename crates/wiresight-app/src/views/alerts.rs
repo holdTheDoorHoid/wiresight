@@ -726,6 +726,10 @@ impl App {
     /// Blocked connection attempts between two times, as far as the alert
     /// history knows them (only when a rule lists firewall blocks).
     fn blocked_between(&self, from: u64, to: u64) -> Option<u64> {
+        // The firewall's own block log is the better count when it has one.
+        if let Some(n) = self.firewall_page.blocked_between(from, to) {
+            return Some(n);
+        }
         let rules: Vec<u64> = self
             .prefs
             .alerts

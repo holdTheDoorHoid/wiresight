@@ -23,11 +23,11 @@ Status key:
 | Live graph of incoming and outgoing traffic (Free) | Have | Overview and Traffic pages. |
 | Click the graph to see the apps and hosts at that moment (Free) | Built | Click to pin a moment; top programs and hosts for that minute. |
 | Graph views: All, Apps, Traffic type, Publishers (Free) | Built | Usage breakdowns by program, host, country, service (port) and publisher. |
-| Time ranges 5 min to a month, zoom sliders (Free) | Partial | 1 minute to 7 days now, plus 30 days. No drag-zoom sliders. |
+| Time ranges 5 min to a month, zoom sliders (Free) | Partial | Live graph up to 7 days; Traffic page steps through days, weeks and months. No drag-zoom sliders. |
 | Alert markers on the graph timeline (Free) | Built | |
 | Idle periods shaded on the graph (Free) | Built | |
 | Pause the graph (Free) | Have | |
-| Snapshot of the graph (Free) | Built | Saves a PNG of the window to Pictures. No social-media sharing (local only). |
+| Snapshot of the graph (Free) | Built | Saves a PNG of the graph card to Pictures. No social-media sharing (local only). |
 | Network time machine: when a program first went online, which hosts (Free) | Have | Usage history and first-seen times; connection history adds every connection. |
 | History: 24 hours free, unlimited paid | Have | 0 to 90 days for usage; connection history has its own retention. |
 | Usage by apps, hosts, traffic type, countries (Free) | Built | |
@@ -89,7 +89,7 @@ Status key:
 | GPU per program, per-core CPU, memory commit, disk queue (Free) | Built | |
 | Incognito, whole app or per program (Free) | Built | Stops recording history; live view still works. |
 | Mini viewer, always-on-top graph (Premium) | Built | |
-| Skins and themes, graph colours (Premium) | Built | Indigo, Dark and Light, with your own in and out colours. |
+| Skins and themes, graph colours (Premium) | Partial | One indigo theme; six graph colour sets including your own in and out colours. No light theme yet. |
 | Run at startup, tray icon (Free) | Built | Tray menu: open, snooze, incognito, mini viewer, quit. Closing can hide to the tray. |
 | Use system time format (Free) | Have | Times follow Windows' clock. |
 | Clear history (Free) | Have | |

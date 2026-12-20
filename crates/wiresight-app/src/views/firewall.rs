@@ -444,6 +444,21 @@ pub(crate) struct Page {
 }
 
 impl Page {
+    /// Groups of blocked attempts whose latest attempt falls in a time
+    /// span, or `None` when Windows has logged no blocks at all (so
+    /// nothing can be said either way).
+    pub(crate) fn blocked_between(&self, from: u64, to: u64) -> Option<u64> {
+        if self.blocked.is_empty() {
+            return None;
+        }
+        let n = self
+            .blocked
+            .iter()
+            .filter(|b| b.last >= from && b.last <= to)
+            .count();
+        Some(n as u64)
+    }
+
     pub(crate) fn new(ctx: &egui::Context, prefs: &crate::prefs::Prefs) -> Self {
         let repaint = ctx.clone();
         let (firewall, start_error) =
