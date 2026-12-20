@@ -15,10 +15,12 @@ pub mod audit;
 pub mod banner;
 pub mod classify;
 mod engine;
+pub mod ipv6;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
 pub mod oui;
+pub mod passive;
 mod pool;
 pub mod portscan;
 pub mod services;
@@ -35,6 +37,7 @@ pub use classify::{Confidence, DeviceKind, Guess};
 pub use engine::{DeviceView, Discovery, LocalNetwork, NetworkView, ProgressView};
 pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targets};
 pub use oui::OuiSource;
+pub use passive::{ListenConfig, ListenStatus};
 pub use portscan::Tuning;
 pub use services::{PortPreset, parse_ports};
 pub use store::{Device, Event, EventKind, Session, Source};
@@ -136,6 +139,8 @@ pub struct Config {
     /// has downloaded the registry themselves.
     pub oui_auto_update: bool,
     pub oui_update_days: u32,
+    /// Passive listening and IPv6 discovery.
+    pub listen: ListenConfig,
 }
 
 impl Default for Config {
@@ -169,6 +174,7 @@ impl Default for Config {
             notify_new_ports: true,
             oui_auto_update: false,
             oui_update_days: 30,
+            listen: ListenConfig::default(),
         }
     }
 }

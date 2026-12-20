@@ -27,6 +27,8 @@ mod idle;
 #[cfg(windows)]
 mod localtime;
 #[cfg(windows)]
+mod mcast;
+#[cfg(windows)]
 mod neighbors;
 #[cfg(windows)]
 mod notify;
@@ -87,7 +89,7 @@ pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use eventlog::{EventLevel, EventLog};
 #[cfg(windows)]
-pub use icmp::{PingOptions, PingOutcome, ping};
+pub use icmp::{PingOptions, PingOutcome, ping, ping_v6_scoped};
 #[cfg(windows)]
 pub use icon::{program_icon, stock_icon};
 pub use icon_pixels::{Icon, MAX_ICON_SIZE, StockIcon};
@@ -95,6 +97,8 @@ pub use icon_pixels::{Icon, MAX_ICON_SIZE, StockIcon};
 pub use idle::{idle_seconds, session_locked};
 #[cfg(windows)]
 pub use localtime::utc_offset_minutes;
+#[cfg(windows)]
+pub use mcast::bind_shared_udp;
 #[cfg(windows)]
 pub use neighbors::{
     Neighbor, NeighborState, arp_request, neighbor_table, set_multicast_interface_v4,

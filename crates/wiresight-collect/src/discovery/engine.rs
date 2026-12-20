@@ -17,7 +17,7 @@ use super::pool::{JobProgress, Pacer, for_each};
 use super::services::PortPreset;
 use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
-use super::{AutoMode, Config, mdns, netbios, portscan, ssdp};
+use super::{AutoMode, Config, ipv6, mdns, netbios, passive, portscan, ssdp};
 
 /// A network this PC is attached to, through one adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,7 +79,7 @@ fn prefix_for(hosts: u32) -> u8 {
     (32 - bits) as u8
 }
 
-fn read_networks(config: &Config) -> Vec<LocalNetwork> {
+pub(super) fn read_networks(config: &Config) -> Vec<LocalNetwork> {
     let adapters = wiresight_win::list_adapters().unwrap_or_default();
     let mut out = Vec::new();
     for adapter in adapters {
@@ -177,6 +177,8 @@ pub struct NetworkView {
     pub watched: Vec<Session>,
     /// A device not seen for this many seconds counts as offline.
     pub online_window: u64,
+    /// The passive listener.
+    pub listening: passive::ListenStatus,
 }
 
 impl NetworkView {
@@ -495,6 +497,8 @@ struct Worker {
     generation: u64,
     /// When an automatic registry download was last started.
     oui_attempt: Option<Instant>,
+    /// Passive listening and neighbour watching.
+    live: passive::Live,
 }
 
 impl Worker {
@@ -515,6 +519,7 @@ impl Worker {
             error: None,
             generation: 0,
             oui_attempt: None,
+            live: passive::Live::default(),
         }
     }
 
@@ -590,6 +595,7 @@ impl Worker {
             error: self.error.clone(),
             watched: self.store.watched.clone(),
             online_window: window,
+            listening: self.live.status(),
         };
         *lock(&self.shared.view) = Arc::new(view);
         (self.shared.wake)();
@@ -612,6 +618,7 @@ impl Worker {
                 self.publish();
             }
             self.maybe_update_oui();
+            self.tick_live();
             let mut wait = if self.config.auto == AutoMode::Off {
                 Duration::from_secs(3600)
             } else {
@@ -620,6 +627,9 @@ impl Worker {
             if self.shared.oui_busy.load(Ordering::Relaxed) {
                 // Pick up the finished download soon.
                 wait = wait.min(Duration::from_secs(1));
+            }
+            if self.live.active(&self.config) {
+                wait = wait.min(passive::TICK);
             }
             match rx.recv_timeout(wait) {
                 Ok(command) => {
@@ -655,6 +665,22 @@ impl Worker {
             }
         }
         self.save();
+    }
+
+    /// Passive listening and neighbour watching between rounds.
+    fn tick_live(&mut self) {
+        let oui = &self.oui;
+        let tick = self
+            .live
+            .tick(&self.config, &mut self.networks, &mut self.store, |m| {
+                oui.lookup(m)
+            });
+        if tick.save {
+            self.save();
+        }
+        if tick.changed {
+            self.publish();
+        }
     }
 
     fn handle(&mut self, command: Command, next_auto: &mut Instant) {
@@ -809,6 +835,7 @@ impl Worker {
             round
                 .observations
                 .extend(sweep(&targets, &options, cancel, &job));
+            ipv6::ping_all_nodes(&included, &self.config.listen, cancel);
             // The sweep filled the neighbour table with hardware addresses.
             round.observations.extend(neighbours(&included, &attached));
 
@@ -845,6 +872,8 @@ impl Worker {
             }
         }
 
+        let rows = wiresight_win::neighbor_table().unwrap_or_default();
+        ipv6::prepare(&mut round, &rows, &included, &self.config.listen);
         let finished = now();
         let oui = &self.oui;
         let events = self.store.apply_round(finished, &round, |m| oui.lookup(m));
