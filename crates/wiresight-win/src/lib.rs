@@ -8,6 +8,8 @@
 #[cfg(windows)]
 mod adapters;
 #[cfg(windows)]
+mod connect;
+#[cfg(windows)]
 mod credentials;
 #[cfg(windows)]
 mod dns;
@@ -77,6 +79,8 @@ pub enum Error {
 #[cfg(windows)]
 pub use adapters::{AdapterAddress, AdapterInfo, list_adapters};
 #[cfg(windows)]
+pub use connect::{ConnectBatch, ConnectOutcome, MAX_CONNECTS_IN_FLIGHT};
+#[cfg(windows)]
 pub use credentials::{delete_secret, read_secret, write_secret};
 #[cfg(windows)]
 pub use dns::{init_com_security, names_from_cache, reverse_lookup};
@@ -87,7 +91,7 @@ pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 #[cfg(windows)]
 pub use eventlog::{EventLevel, EventLog};
 #[cfg(windows)]
-pub use icmp::{PingOptions, PingOutcome, ping};
+pub use icmp::{MAX_PINGS_IN_FLIGHT, PingBatch, PingOptions, PingOutcome, ping};
 #[cfg(windows)]
 pub use icon::{program_icon, stock_icon};
 pub use icon_pixels::{Icon, MAX_ICON_SIZE, StockIcon};
@@ -411,6 +415,66 @@ mod fallback {
     }
     pub fn ping(_target: std::net::IpAddr, _options: &PingOptions) -> PingOutcome {
         PingOutcome::Failed(0)
+    }
+
+    pub const MAX_PINGS_IN_FLIGHT: usize = 1024;
+    #[derive(Debug)]
+    pub struct PingBatch;
+    impl PingBatch {
+        pub fn new(_capacity: usize, _options: &PingOptions) -> Result<Self, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn free(&self) -> usize {
+            0
+        }
+        pub fn in_flight(&self) -> usize {
+            0
+        }
+        pub fn send(
+            &mut self,
+            _tag: u64,
+            _target: std::net::Ipv4Addr,
+            _source: Option<std::net::Ipv4Addr>,
+            _timeout: std::time::Duration,
+        ) -> Option<PingOutcome> {
+            Some(PingOutcome::Failed(0))
+        }
+        pub fn poll(&mut self, _wait: std::time::Duration) -> Vec<(u64, PingOutcome)> {
+            Vec::new()
+        }
+    }
+
+    pub const MAX_CONNECTS_IN_FLIGHT: usize = 1024;
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum ConnectOutcome {
+        Open,
+        Refused,
+        TimedOut,
+        Failed(i32),
+    }
+    #[derive(Debug)]
+    pub struct ConnectBatch;
+    impl ConnectBatch {
+        pub fn new(_capacity: usize) -> Self {
+            ConnectBatch
+        }
+        pub fn free(&self) -> usize {
+            1
+        }
+        pub fn in_flight(&self) -> usize {
+            0
+        }
+        pub fn start(
+            &mut self,
+            _tag: u64,
+            _addr: std::net::SocketAddr,
+            _timeout: std::time::Duration,
+        ) -> Option<ConnectOutcome> {
+            Some(ConnectOutcome::Failed(0))
+        }
+        pub fn poll(&mut self, _wait: std::time::Duration) -> Vec<(u64, ConnectOutcome)> {
+            Vec::new()
+        }
     }
 
     #[derive(Debug, Clone, Default, PartialEq, Eq)]
