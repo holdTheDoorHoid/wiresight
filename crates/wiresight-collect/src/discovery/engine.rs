@@ -228,7 +228,7 @@ impl ProgressView {
 }
 
 enum Command {
-    Config(Config),
+    Config(Box<Config>),
     Discover {
         active: bool,
     },
@@ -245,6 +245,8 @@ enum Command {
     Unmerge(String, String),
     ClearHistory,
     ReloadOui,
+    /// Keep events noticed elsewhere in the history.
+    Record(Vec<(Option<String>, super::EventKind)>),
 }
 
 struct Shared {
@@ -404,7 +406,7 @@ impl Discovery {
     }
 
     pub fn set_config(&self, config: Config) {
-        self.send(Command::Config(config));
+        self.send(Command::Config(Box::new(config)));
     }
 
     /// Look for every device now: ping, ARP, names.
@@ -466,6 +468,18 @@ impl Discovery {
             .filter(|e| e.id > id)
             .cloned()
             .collect()
+    }
+
+    /// Keep events noticed by the [`super::Guard`] in the device history,
+    /// so they show under Changes.
+    pub fn record_events(&self, events: Vec<(Option<String>, super::GuardEvent)>) {
+        if !events.is_empty() {
+            let kinds = events
+                .into_iter()
+                .map(|(device, e)| (device, super::EventKind::Guard(e)))
+                .collect();
+            self.send(Command::Record(kinds));
+        }
     }
 
     /// Download the IEEE manufacturer registry in the background.
@@ -751,6 +765,7 @@ impl Worker {
     fn handle(&mut self, command: Command, next_auto: &mut Instant) {
         match command {
             Command::Config(config) => {
+                let config = *config;
                 let schedule_changed = config.auto != self.config.auto
                     || config.interval_minutes != self.config.interval_minutes;
                 let networks_changed = config.excluded_networks != self.config.excluded_networks
@@ -806,6 +821,11 @@ impl Worker {
                 if let Some(file) = self.store_file() {
                     let _ = std::fs::remove_file(file);
                 }
+                self.publish();
+            }
+            Command::Record(events) => {
+                self.store.record(now(), events);
+                self.save();
                 self.publish();
             }
             Command::ReloadOui => {

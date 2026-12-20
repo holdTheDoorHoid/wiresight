@@ -20,6 +20,7 @@ pub mod computer;
 pub mod device_api;
 mod engine;
 pub mod favicon;
+pub mod guard;
 pub mod identity;
 mod inflight;
 pub mod ipv6;
@@ -47,6 +48,7 @@ use serde::{Deserialize, Serialize};
 pub use audit::{Exposure, ListeningPort, Risk, audit};
 pub use classify::{Confidence, DeviceKind, Guess};
 pub use engine::{DeviceView, Discovery, LocalNetwork, NetworkView, ProgressView};
+pub use guard::{Guard, GuardConfig, GuardEvent, GuardView};
 pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targets};
 pub use oui::OuiSource;
 pub use passive::{ListenConfig, ListenStatus};
@@ -164,6 +166,9 @@ pub struct Config {
     /// Computer details (SMB, SSH, Remote Desktop, SNMP) and the
     /// operating system guess.
     pub computer: computer::ComputerConfig,
+    /// Router ports open to the internet, ping monitor, risky services
+    /// and Wake-on-LAN.
+    pub guard: guard::GuardConfig,
 }
 
 impl Default for Config {
@@ -202,6 +207,7 @@ impl Default for Config {
             identity: identity::IdentityConfig::default(),
             ask: device_api::AskConfig::default(),
             computer: computer::ComputerConfig::default(),
+            guard: guard::GuardConfig::default(),
         }
     }
 }
