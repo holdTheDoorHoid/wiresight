@@ -23,6 +23,7 @@ use crate::theme::{self, FAINT, MUTED, SURFACE, icon};
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
 use crate::widgets::{self, card};
 use wiresight_collect::alerting::{External, ExternalKind};
+use wiresight_collect::monitors::devices::DeviceNow;
 
 /// The parts of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -347,9 +348,11 @@ enum DeviceAction {
     Rename(String),
     Forget(String),
     Copied(&'static str),
+    /// Start or stop alerting when the device goes offline or comes back.
+    Watch(String),
 }
 
-fn device_menu(ui: &mut Ui, view: &DeviceView, action: &mut Option<DeviceAction>) {
+fn device_menu(ui: &mut Ui, view: &DeviceView, watched: bool, action: &mut Option<DeviceAction>) {
     let d = &view.device;
     if let Some(ip) = d.ip {
         if ui.button("Copy address").clicked() {
@@ -371,6 +374,19 @@ fn device_menu(ui: &mut Ui, view: &DeviceView, action: &mut Option<DeviceAction>
     }
     if ui.button("Rename…").clicked() {
         *action = Some(DeviceAction::Rename(d.key.clone()));
+        ui.close();
+    }
+    if !d.this_pc
+        && ui
+            .button(if watched {
+                "Stop watching"
+            } else {
+                "Watch this device"
+            })
+            .on_hover_text("Alert when it goes offline or comes back")
+            .clicked()
+    {
+        *action = Some(DeviceAction::Watch(d.key.clone()));
         ui.close();
     }
     if !d.this_pc && ui.button("Forget this device").clicked() {
@@ -706,7 +722,14 @@ impl App {
                             if response.clicked() {
                                 clicked = Some(entry.device.key.clone());
                             }
-                            response.context_menu(|ui| device_menu(ui, entry, &mut action));
+                            let watched = self
+                                .prefs
+                                .alerts
+                                .watched_devices
+                                .contains(&entry.device.key);
+                            response.context_menu(|ui| {
+                                device_menu(ui, entry, watched, &mut action);
+                            });
                         });
                     });
             });
@@ -804,6 +827,22 @@ impl App {
                 self.notify("Device forgotten");
             }
             Some(DeviceAction::Copied(what)) => self.notify(what),
+            Some(DeviceAction::Watch(key)) => {
+                let name = view
+                    .device(&key)
+                    .map(watch_name)
+                    .unwrap_or_else(|| key.clone());
+                let list = &mut self.prefs.alerts.watched_devices;
+                if list.contains(&key) {
+                    list.retain(|k| *k != key);
+                    self.notify(format!("No longer watching {name}"));
+                } else {
+                    list.push(key);
+                    self.notify(format!(
+                        "Watching {name}: an alert when it goes offline or comes back"
+                    ));
+                }
+            }
             None => {}
         }
     }
@@ -925,6 +964,20 @@ impl App {
                             *action = Some(DeviceAction::Forget(d.key.clone()));
                         }
                     });
+                }
+                if !d.this_pc {
+                    let mut watched = self.prefs.alerts.watched_devices.contains(&d.key);
+                    if ui
+                        .checkbox(&mut watched, "Watch this device")
+                        .on_hover_text(
+                            "Alert when it has been offline for 10 minutes, and when it comes \
+                             back. The alert rule \u{201c}Watched device online or offline\u{201d} \
+                             decides how.",
+                        )
+                        .changed()
+                    {
+                        *action = Some(DeviceAction::Watch(d.key.clone()));
+                    }
                 }
                 ui.add_space(8.0);
 
@@ -1691,6 +1744,7 @@ impl App {
     /// Runs every frame, whichever page is shown: collect background
     /// results, apply changed preferences, raise alerts.
     pub(crate) fn network_tick(&mut self, ctx: &egui::Context) {
+        self.watch_devices(false);
         let Some(discovery) = &self.network_page.discovery else {
             return;
         };
@@ -1737,10 +1791,61 @@ impl App {
             .collect();
         self.network_page.announced = Some(newest.max(since));
         self.network_page.view = view;
+        self.watch_devices(true);
         // The alert rules decide how each change is announced.
         for event in fresh {
             self.raise_alert(event);
         }
+    }
+}
+
+impl App {
+    /// Alert when a watched device goes offline or comes back. Runs on
+    /// each new device list, and every half minute so an absence that
+    /// lasts is noticed without one.
+    fn watch_devices(&mut self, fresh: bool) {
+        let watched = &self.prefs.alerts.watched_devices;
+        let monitor = &mut self.alert_state.monitor;
+        if watched.is_empty()
+            || (!fresh
+                && monitor
+                    .devices_checked
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(30)))
+        {
+            return;
+        }
+        monitor.devices_checked = Some(std::time::Instant::now());
+        let devices: Vec<DeviceNow> = self
+            .network_page
+            .view
+            .devices
+            .iter()
+            .filter(|d| watched.contains(&d.device.key))
+            .map(|d| DeviceNow {
+                key: d.device.key.clone(),
+                name: watch_name(d),
+                online: d.online,
+            })
+            .collect();
+        let events = monitor
+            .devices
+            .update(&devices, watched, Self::wall_clock());
+        for event in events {
+            self.raise_alert(event);
+        }
+    }
+}
+
+/// A device's name for alerts: yours, its own, or its address.
+fn watch_name(view: &DeviceView) -> String {
+    let name = device_name(view);
+    if !name.is_empty() {
+        return name;
+    }
+    match (view.device.ip, view.device.mac) {
+        (Some(ip), _) => ip.to_string(),
+        (None, Some(mac)) => mac.to_string(),
+        (None, None) => view.device.key.clone(),
     }
 }
 

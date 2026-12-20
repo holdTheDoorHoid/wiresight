@@ -79,6 +79,19 @@ commit, what you did, and what happened.
   in `%LOCALAPPDATA%\Wiresight`, and are read with defaults on any error, so
   a damaged file cannot stop the app from starting. Exported CSV quotes
   fields and defuses spreadsheet formulas.
+- **Security monitors only read.** The proxy, DNS server, program file,
+  system file (`drivers\etc`), WiFi, Remote Desktop and settings file
+  monitors read the registry, files, adapter lists and the WLAN service;
+  they change nothing, contact nothing and need no administrator rights.
+  The hosts file is never edited. What they learn is kept in
+  `monitors.json` and `programs.json` (path, size, time, SHA-256, signer,
+  version) in the same folder.
+- **The Windows event log is opt-in.** A rule's "Write it to the Windows
+  event log" response, or the global switch, writes to the Application log
+  under the source "Wiresight" through `RegisterEventSourceW`. Wiresight
+  does not register a message file in the registry (that needs
+  administrator rights), so Event Viewer prefaces each entry with "The
+  description for Event ID … cannot be found"; the alert text follows it.
 - **Secrets stay out of files.** The API key is stored in the Windows
   Credential Manager and is never logged or written to disk by the app.
 - **Helper programs are started by full path.** "Open file location" runs
@@ -91,6 +104,10 @@ commit, what you did, and what happened.
 - A process running as administrator can hide from, or lie to, any user-mode
   monitor. This tool does not defend against that.
 - A valid signature says who signed a file, not that the file is safe.
+- The security monitors compare against what they saw first. A change made
+  before Wiresight first ran, or while it was not running and undone before
+  it started again, is not reported. The random-name check uses only names
+  in the DNS cache.
 - Firewall rules that last "for good" stay in force after the app closes,
   by design. Any program running as administrator can remove them.
 - Tamper checks run only while Wiresight runs, and a program running as

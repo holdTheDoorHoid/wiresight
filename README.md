@@ -57,7 +57,19 @@ cloud service behind it.
   - a program listening on every network interface
   - an inbound remote desktop session
   - a running program whose file is gone from disk
+  - many random-looking host names (DNS tunnelling or generated domains)
   - VirusTotal detections
+- **Security monitors** – read-only watchers that raise alert rules when
+  something malware likes to change does change: the proxy settings, an
+  adapter's DNS servers, a known program's file (an update is a notice; a
+  lost or different signature is an alert), the hosts file and the other
+  files in `drivers\etc` (with the changed lines), a WiFi network imitating
+  yours, a Remote Desktop connection, and Wiresight's own settings file.
+  Devices on the Network page can be watched for going offline or coming
+  back. After you have been away (10 minutes by default, or while the PC is
+  locked) one pop-up sums up what happened. Pop-ups, notifications and
+  sounds can be snoozed for 1, 8 or 24 hours, and alerts can be written to
+  the Windows event log.
 - **Firewall** – block or allow programs, addresses, networks and ports, from
   the Firewall page or by right-clicking a program or connection. Three
   modes: *Normal* (everything allowed unless a rule blocks it), *Lockdown*
