@@ -26,6 +26,7 @@ pub mod log;
 pub mod netprofile;
 pub mod plan;
 pub mod profiles;
+pub mod program;
 pub mod ranges;
 pub mod reconcile;
 pub mod rule;

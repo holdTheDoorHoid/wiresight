@@ -390,7 +390,7 @@ impl App {
                 ui,
                 widgets::small(
                     "These programs tried to connect and are held back until you decide. \
-                     Every answer except \"Decide later\" becomes a rule that lasts until you \
+                     Every answer except \"Later\" becomes a rule that lasts until you \
                      remove it.",
                 ),
             );

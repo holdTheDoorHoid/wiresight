@@ -7,6 +7,7 @@
 mod ask;
 mod learning;
 mod networks;
+mod program;
 mod threats;
 
 use std::collections::{BTreeMap, HashMap};
@@ -425,6 +426,8 @@ pub(crate) struct Page {
     ask_publishers: HashMap<String, wiresight_core::SignatureStatus>,
     /// Name typed for a new network profile.
     new_profile: String,
+    /// The per-program settings panel, while open.
+    program_panel: Option<program::Panel>,
 }
 
 impl Page {
@@ -470,6 +473,7 @@ impl Page {
             ask_revision: 0,
             ask_publishers: HashMap::new(),
             new_profile: String::new(),
+            program_panel: None,
         };
         page.refresh();
         page
@@ -537,6 +541,8 @@ pub(crate) enum Request {
     AddMany(Vec<Rule>),
     /// Open the form with this rule filled in.
     Customize(Rule),
+    /// Open the settings panel for this program.
+    ProgramSettings(PathBuf),
 }
 
 /// "Allow on the local network, block the internet" for one program: a
@@ -666,6 +672,18 @@ pub(crate) fn process_menu(ui: &mut Ui, process: &ProcessEntry, action: &mut Opt
         ))));
         ui.close();
     }
+    if program.as_os_str() != SYSTEM_PROGRAM
+        && ui
+            .button("Firewall settings for this program…")
+            .on_hover_text(
+                "Default action, and whether it may reach the internet, the local network, \
+                 other programs on this PC, or be reached from outside.",
+            )
+            .clicked()
+    {
+        *action = Some(RowAction::Firewall(Request::ProgramSettings(program)));
+        ui.close();
+    }
 }
 
 /// The port a "Block this port" entry should use, and whether it is a port
@@ -767,11 +785,20 @@ pub(crate) fn connection_menu(
         .clicked()
     {
         *action = Some(RowAction::Firewall(Request::Customize(Rule {
-            program,
+            program: program.clone(),
             remote: remote.map(Remote::Address),
             direction: Direction::Both,
             ..Rule::default()
         })));
+        ui.close();
+    }
+    if let Some(program) = program
+        && program.as_os_str() != SYSTEM_PROGRAM
+        && ui
+            .button(format!("Firewall settings for {}…", program_name(&program)))
+            .clicked()
+    {
+        *action = Some(RowAction::Firewall(Request::ProgramSettings(program)));
         ui.close();
     }
 }
@@ -1075,6 +1102,10 @@ impl App {
         match request {
             Request::Add(rule) => self.firewall_add(rule, true),
             Request::AddMany(rules) => self.firewall_add_many(rules),
+            Request::ProgramSettings(program) => {
+                self.firewall_program_open(&program);
+                self.view = View::Firewall;
+            }
             Request::Customize(rule) => {
                 self.firewall_page.form = Some(Form::from_rule(&rule, false));
                 self.firewall_page.tab = Tab::Rules;
@@ -1168,6 +1199,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         self.firewall_form(ctx);
+        self.firewall_program_panel(ctx);
         self.firewall_confirm(ctx);
     }
 
@@ -1791,9 +1823,20 @@ impl App {
         let has_icons = self.has_icons;
         let page = &mut self.firewall_page;
         let mut add = false;
+        let mut program_settings = false;
         ui.horizontal(|ui| {
             if ui.button(widgets::strong("Add rule")).clicked() {
                 add = true;
+            }
+            if ui
+                .button("Program settings…")
+                .on_hover_text(
+                    "Choose a program's default action and whether it may reach the internet, \
+                     the local network or other programs on this PC.",
+                )
+                .clicked()
+            {
+                program_settings = true;
             }
             ui.add(
                 egui::TextEdit::singleline(&mut page.search)
@@ -1805,6 +1848,10 @@ impl App {
         if add {
             page.form = Some(Form::new());
         }
+        if program_settings {
+            self.firewall_program_open(Path::new(""));
+        }
+        let page = &mut self.firewall_page;
         ui.add_space(6.0);
 
         let needle = page.search.trim().to_lowercase();
@@ -1909,6 +1956,9 @@ impl App {
                             tip.push_str(&format!("\nNote: {}", rule.note));
                         }
                         let mut text = rule.summary();
+                        if matches!(rule.origin, Origin::ProgramSetting(_)) {
+                            text.push_str(" · program setting");
+                        }
                         if !rule.profiles.is_empty() {
                             let names = networks::profile_names(&page.file.profiles, rule);
                             text.push_str(&format!(" · {names} only"));

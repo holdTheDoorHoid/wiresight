@@ -113,6 +113,11 @@ pub enum Remote {
     /// Anything on the local network: the private address ranges, link-local
     /// addresses and local multicast and broadcast ([`LOCAL_NETWORKS`]).
     LocalNetwork,
+    /// Everything that is neither the local network nor this PC.
+    Internet,
+    /// This PC itself: connections that never leave it (loopback), such as
+    /// to 127.0.0.1 or to a program listening on this PC.
+    ThisPc,
 }
 
 /// What "the local network" covers, IPv4 and IPv6. Private ranges are the
@@ -142,6 +147,67 @@ pub fn local_networks() -> Vec<(IpAddr, u8)> {
 
 /// Words accepted for [`Remote::LocalNetwork`] when typing an address.
 const LOCAL_WORDS: [&str; 4] = ["local network", "lan", "local", "localnetwork"];
+/// Words accepted for [`Remote::Internet`].
+const INTERNET_WORDS: [&str; 3] = ["internet", "the internet", "wan"];
+/// Words accepted for [`Remote::ThisPc`].
+const THIS_PC_WORDS: [&str; 4] = ["this pc", "this computer", "loopback", "localhost"];
+
+/// Addresses that stay on this PC, besides [`LOCAL_NETWORKS`]: loopback
+/// and "this network" (0.0.0.0/8, ::/128).
+const THIS_PC_NETWORKS: [(&str, u8); 4] =
+    [("127.0.0.0", 8), ("0.0.0.0", 8), ("::1", 128), ("::", 128)];
+
+/// The internet as inclusive address ranges: everything but
+/// [`LOCAL_NETWORKS`] and [`THIS_PC_NETWORKS`], for IPv4 (`v6` false) or
+/// IPv6. IPv4-mapped IPv6 addresses are left to the IPv4 ranges.
+pub fn internet_ranges(v6: bool) -> Vec<(IpAddr, IpAddr)> {
+    let max: u128 = if v6 { u128::MAX } else { u128::from(u32::MAX) };
+    let bits = if v6 { 128 } else { 32 };
+    let mut taken: Vec<(u128, u128)> = LOCAL_NETWORKS
+        .iter()
+        .chain(THIS_PC_NETWORKS.iter())
+        .filter_map(|(addr, prefix)| addr.parse::<IpAddr>().ok().map(|a| (a, *prefix)))
+        .filter(|(a, _)| a.is_ipv6() == v6)
+        .map(|(a, prefix)| {
+            let start = as_number(a);
+            let size = if prefix == 0 {
+                max
+            } else {
+                (1u128 << (bits - u32::from(prefix))) - 1
+            };
+            (start, start.saturating_add(size).min(max))
+        })
+        .collect();
+    if v6 {
+        // ::ffff:0:0/96 is IPv4 written as IPv6.
+        taken.push((0xffff_0000_0000, 0xffff_ffff_ffff));
+    }
+    taken.sort_unstable();
+    let mut out = Vec::new();
+    let mut next = 0u128;
+    let mut done = false;
+    for (start, end) in taken {
+        if start > next {
+            out.push((next, start - 1));
+        }
+        if end == max {
+            done = true;
+            break;
+        }
+        next = next.max(end + 1);
+    }
+    if !done {
+        out.push((next, max));
+    }
+    let ip = |n: u128| -> IpAddr {
+        if v6 {
+            IpAddr::V6(n.into())
+        } else {
+            IpAddr::V4(u32::try_from(n).unwrap_or(u32::MAX).into())
+        }
+    };
+    out.into_iter().map(|(a, b)| (ip(a), ip(b))).collect()
+}
 
 fn mask_v4(addr: u32, prefix: u8) -> u32 {
     if prefix == 0 {
@@ -176,6 +242,12 @@ impl Remote {
         }
         if LOCAL_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
             return Ok(Remote::LocalNetwork);
+        }
+        if INTERNET_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
+            return Ok(Remote::Internet);
+        }
+        if THIS_PC_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
+            return Ok(Remote::ThisPc);
         }
         let ip = |s: &str| -> Result<IpAddr, String> {
             s.trim()
@@ -231,7 +303,7 @@ impl Remote {
                     &[false]
                 }
             }
-            Remote::LocalNetwork => &[false, true],
+            Remote::LocalNetwork | Remote::Internet | Remote::ThisPc => &[false, true],
         }
     }
 
@@ -250,6 +322,14 @@ impl Remote {
             Remote::LocalNetwork => local_networks()
                 .into_iter()
                 .any(|(addr, prefix)| Remote::Network { addr, prefix }.contains(ip)),
+            Remote::ThisPc => ip.is_loopback() || ip.is_unspecified(),
+            Remote::Internet => {
+                !Remote::LocalNetwork.contains(ip)
+                    && !THIS_PC_NETWORKS
+                        .iter()
+                        .filter_map(|(a, p)| a.parse::<IpAddr>().ok().map(|a| (a, *p)))
+                        .any(|(addr, prefix)| Remote::Network { addr, prefix }.contains(ip))
+            }
             Remote::Address(a) => a == ip,
             Remote::Network { addr, prefix } => match (addr, ip) {
                 (IpAddr::V4(n), IpAddr::V4(x)) => mask_v4(u32::from(x), prefix) == u32::from(n),
@@ -270,6 +350,8 @@ impl Remote {
             Remote::Network { addr, prefix } => format!("{addr}/{prefix}"),
             Remote::Range { first, last } => format!("{first}-{last}"),
             Remote::LocalNetwork => "local network".to_owned(),
+            Remote::Internet => "internet".to_owned(),
+            Remote::ThisPc => "this PC".to_owned(),
         }
     }
 
@@ -281,6 +363,8 @@ impl Remote {
             Remote::Network { addr, prefix } => format!("the network {addr}/{prefix}"),
             Remote::Range { first, last } => format!("addresses {first} to {last}"),
             Remote::LocalNetwork => "the local network".to_owned(),
+            Remote::Internet => "the internet".to_owned(),
+            Remote::ThisPc => "this PC itself".to_owned(),
         }
     }
 }

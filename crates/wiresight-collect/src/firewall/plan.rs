@@ -12,11 +12,14 @@ use super::profiles::malware_port_rules;
 use super::ranges::RangeSet;
 use super::rule::{
     Action, Attempt, Direction, Lifetime, PortRange, Protocol, Remote, Rule, SYSTEM_PROGRAM,
-    local_networks, precedence,
+    internet_ranges, local_networks, precedence,
 };
 
 /// Traffic that never leaves this PC is always let through by Wiresight.
 const WEIGHT_LOOPBACK: u64 = 1_000_000;
+/// Rules about this PC itself (loopback) sit above the loopback exception,
+/// which they narrow for one program.
+const WEIGHT_THIS_PC: u64 = 1_100_000;
 /// "Block all" sits under the loopback exception and above every rule.
 const WEIGHT_BLOCK_ALL: u64 = 900_000;
 /// Addresses on threat lists set to block: above every rule, so no Allow
@@ -263,9 +266,13 @@ impl<'a> Inputs<'a> {
 }
 
 fn rule_weight(rule: &Rule) -> u64 {
-    WEIGHT_RULES
-        + u64::from(rule.specificity()) * 10
-        + if rule.action == Action::Block { 5 } else { 0 }
+    // Rules about this PC itself must outweigh the loopback exception.
+    let base = if rule.remote == Some(Remote::ThisPc) {
+        WEIGHT_THIS_PC
+    } else {
+        WEIGHT_RULES
+    };
+    base + u64::from(rule.specificity()) * 10 + if rule.action == Action::Block { 5 } else { 0 }
 }
 
 fn persistence(lifetime: Lifetime) -> Persistence {
@@ -332,6 +339,20 @@ fn remote_conditions(remote: &Remote, v6: bool) -> Vec<Condition> {
             .filter(|(addr, _)| addr.is_ipv6() == v6)
             .map(|(addr, prefix)| network_condition(addr, prefix))
             .collect(),
+        Remote::Internet => internet_ranges(v6)
+            .into_iter()
+            .map(|(first, last)| match (first, last) {
+                (IpAddr::V4(a), IpAddr::V4(b)) => Condition::RemoteV4Range(a, b),
+                (a, b) => {
+                    let six = |ip: IpAddr| match ip {
+                        IpAddr::V6(v6) => v6,
+                        IpAddr::V4(v4) => v4.to_ipv6_mapped(),
+                    };
+                    Condition::RemoteV6Range(six(a), six(b))
+                }
+            })
+            .collect(),
+        Remote::ThisPc => vec![Condition::Loopback],
     }
 }
 
@@ -664,8 +685,24 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
 /// arbitrates the planned filters: the highest-weight match decides. For
 /// the interface ("which rule decides?") and for tests.
 pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Option<Cause>) {
-    if loopback {
-        return (Action::Allow, None);
+    let this_pc = loopback || attempt.remote.is_some_and(|ip| Remote::ThisPc.contains(ip));
+    if this_pc {
+        // Only rules about this PC itself outweigh the loopback exception;
+        // they match whatever loopback address was used.
+        let here = Attempt {
+            remote: Some(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+            ..*attempt
+        };
+        return inputs
+            .rules
+            .iter()
+            .filter(|r| r.remote == Some(Remote::ThisPc) && inputs.in_force(r))
+            .filter(|r| r.matches(&here))
+            .map(|r| (rule_weight(r), r.action, Cause::Rule(r.id)))
+            .max_by_key(|c| c.0)
+            .map_or((Action::Allow, None), |(_, action, cause)| {
+                (action, Some(cause))
+            });
     }
     if inputs.block_all {
         return (Action::Block, Some(Cause::BlockAll));
@@ -746,6 +783,114 @@ mod tests {
             malware_ports: false,
             profile: None,
         }
+    }
+
+    #[test]
+    fn internet_is_everything_but_the_lan_and_this_pc() {
+        let net = Remote::Internet;
+        for ip in ["8.8.8.8", "93.184.215.14", "2606:4700::1111", "240.0.0.1"] {
+            assert!(
+                net.contains(ip.parse().unwrap_or(IpAddr::V4(0.into()))),
+                "{ip}"
+            );
+        }
+        for ip in [
+            "10.1.2.3",
+            "192.168.1.1",
+            "127.0.0.1",
+            "0.0.0.0",
+            "224.0.0.251",
+            "255.255.255.255",
+            "::1",
+            "fe80::1",
+            "fd00::5",
+            "::ffff:192.168.1.1",
+        ] {
+            assert!(
+                !net.contains(ip.parse().unwrap_or(IpAddr::V4(0.into()))),
+                "{ip}"
+            );
+        }
+        // The ranges cover exactly the same addresses.
+        let v4 = internet_ranges(false);
+        let inside = |ip: IpAddr| {
+            v4.iter()
+                .chain(internet_ranges(true).iter())
+                .any(|&(a, b)| Remote::Range { first: a, last: b }.contains(ip))
+        };
+        for ip in ["8.8.8.8", "11.0.0.0", "9.255.255.255", "2606:4700::1111"] {
+            let ip: IpAddr = ip.parse().unwrap_or(IpAddr::V4(0.into()));
+            assert!(inside(ip), "{ip}");
+        }
+        for ip in ["10.0.0.0", "10.255.255.255", "127.0.0.1", "fe80::1", "::1"] {
+            let ip: IpAddr = ip.parse().unwrap_or(IpAddr::V4(0.into()));
+            assert!(!inside(ip), "{ip}");
+        }
+        assert_eq!(v4.first().map(|r| r.0.to_string()), Some("1.0.0.0".into()));
+        assert_eq!(Remote::parse("Internet"), Ok(Remote::Internet));
+        assert_eq!(Remote::parse("this PC"), Ok(Remote::ThisPc));
+        assert_eq!(Remote::parse(&Remote::ThisPc.text()), Ok(Remote::ThisPc));
+    }
+
+    #[test]
+    fn this_pc_rules_outweigh_the_loopback_exception() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let chrome = chrome();
+        let rules = [
+            Rule {
+                id: 1,
+                program: Some(chrome.clone()),
+                remote: Some(Remote::ThisPc),
+                direction: Direction::Both,
+                ..Rule::default()
+            },
+            Rule {
+                id: 2,
+                program: Some(chrome.clone()),
+                remote: Some(Remote::Internet),
+                ..Rule::default()
+            },
+        ];
+        let normal = inputs(&rules, Mode::Normal, &builtins, &dir);
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "127.0.0.1", 9222, 6), true),
+            (Action::Block, Some(Cause::Rule(1)))
+        );
+        // Another program on this PC is not affected.
+        let other = PathBuf::from(r"C:\Apps\other.exe");
+        assert_eq!(
+            decide(&normal, &attempt(&other, "127.0.0.1", 9222, 6), true),
+            (Action::Allow, None)
+        );
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "8.8.8.8", 443, 6), false),
+            (Action::Block, Some(Cause::Rule(2)))
+        );
+        assert_eq!(
+            decide(&normal, &attempt(&chrome, "192.168.1.1", 443, 6), false),
+            (Action::Allow, None)
+        );
+        let planned = plan(&normal);
+        let loopback = planned
+            .iter()
+            .find(|p| p.cause == Cause::Loopback)
+            .map_or(0, |p| p.spec.weight);
+        let this_pc: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Rule(1))
+            .collect();
+        assert_eq!(this_pc.len(), 4);
+        for p in this_pc {
+            assert!(p.spec.weight > loopback);
+            assert!(p.spec.conditions.contains(&Condition::Loopback));
+        }
+        let internet: Vec<_> = planned
+            .iter()
+            .filter(|p| p.cause == Cause::Rule(2))
+            .collect();
+        assert_eq!(internet.len(), 2);
+        assert!(internet.iter().all(|p| p.spec.conditions.len() > 3));
     }
 
     #[test]

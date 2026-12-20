@@ -436,6 +436,18 @@ impl Firewall {
         });
     }
 
+    /// Replace a program's settings (see [`super::program`]).
+    pub fn set_program_settings(&self, program: &Path, settings: super::program::Settings) {
+        let mut removed = Vec::new();
+        self.update(|file| {
+            removed = super::program::apply(file, program, &settings, unix_now()).0;
+        });
+        let mut log = lock(&self.shared.log);
+        for id in removed {
+            log.forget_cause(Cause::Rule(id));
+        }
+    }
+
     /// The networks this PC is on, as last seen (every 15 seconds).
     pub fn networks(&self) -> Vec<NetworkId> {
         lock(&self.shared.networks).clone()
