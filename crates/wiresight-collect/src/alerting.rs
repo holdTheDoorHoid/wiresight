@@ -10,13 +10,17 @@
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use wiresight_core::{AddrScope, ProcessEntry, RuleId, Severity, Snapshot, TcpState};
+use wiresight_core::{AddrScope, Finding, ProcessEntry, RuleId, Severity, Snapshot, TcpState};
 
 use crate::config::write_atomic;
 
-pub use wiresight_win::{Notifier, local_time, warning_sound, work_area};
+pub use wiresight_win::{
+    EventLevel, EventLog, Notifier, idle_seconds, local_time, session_locked, warning_sound,
+    work_area,
+};
 
 /// Most alerts kept in the history.
 const HISTORY_LIMIT: usize = 2_000;
@@ -74,10 +78,34 @@ pub enum ExternalKind {
     WatchedCountry,
     /// A connection to an address (or host name) on a threat list.
     ThreatListMatch,
+    /// The per-user or WinHTTP proxy settings changed.
+    ProxyChanged,
+    /// A network adapter's DNS servers changed.
+    DnsChanged,
+    /// A known program's file changed: an update, or an unsigned file
+    /// modified.
+    ProgramChanged,
+    /// A known program's file lost its signature or got another signer.
+    ProgramSignatureChanged,
+    /// hosts, networks, protocol, services or lmhosts changed.
+    SystemFileChanged,
+    /// A WiFi network with your network's name but weaker security, or
+    /// your network losing its password.
+    WifiEvilTwin,
+    /// Someone connected to this PC with Remote Desktop.
+    RemoteDesktop,
+    /// Wiresight's settings file was changed by another program.
+    SettingsTampered,
+    /// A watched device went offline or came back.
+    DeviceOnlineOffline,
+    /// A summary of what happened while you were away.
+    WhileAway,
+    /// Data use is close to or over the data plan's limit.
+    DataPlan,
 }
 
 impl ExternalKind {
-    pub const ALL: [ExternalKind; 10] = [
+    pub const ALL: [ExternalKind; 21] = [
         ExternalKind::FirewallBlocked,
         ExternalKind::FirewallNewProgram,
         ExternalKind::NewDevice,
@@ -88,6 +116,17 @@ impl ExternalKind {
         ExternalKind::PoorQuality,
         ExternalKind::WatchedCountry,
         ExternalKind::ThreatListMatch,
+        ExternalKind::ProxyChanged,
+        ExternalKind::DnsChanged,
+        ExternalKind::ProgramChanged,
+        ExternalKind::ProgramSignatureChanged,
+        ExternalKind::SystemFileChanged,
+        ExternalKind::WifiEvilTwin,
+        ExternalKind::RemoteDesktop,
+        ExternalKind::SettingsTampered,
+        ExternalKind::DeviceOnlineOffline,
+        ExternalKind::WhileAway,
+        ExternalKind::DataPlan,
     ];
 
     pub fn label(self) -> &'static str {
@@ -102,6 +141,17 @@ impl ExternalKind {
             ExternalKind::PoorQuality => "Packet loss or latency too high",
             ExternalKind::WatchedCountry => "A connection to a watched country",
             ExternalKind::ThreatListMatch => "A connection to an address on a threat list",
+            ExternalKind::ProxyChanged => "The proxy settings change",
+            ExternalKind::DnsChanged => "The DNS servers change",
+            ExternalKind::ProgramChanged => "A known program's file changes",
+            ExternalKind::ProgramSignatureChanged => "A program loses or changes its signature",
+            ExternalKind::SystemFileChanged => "The hosts file or another network file changes",
+            ExternalKind::WifiEvilTwin => "A WiFi network imitates yours (evil twin)",
+            ExternalKind::RemoteDesktop => "Someone connects with Remote Desktop",
+            ExternalKind::SettingsTampered => "Another program changes Wiresight's settings",
+            ExternalKind::DeviceOnlineOffline => "A watched device goes offline or comes back",
+            ExternalKind::WhileAway => "Summary of what happened while you were away",
+            ExternalKind::DataPlan => "Data plan limit",
         }
     }
 }
@@ -319,6 +369,8 @@ pub struct Responses {
     pub block_program: bool,
     /// Also append the alert to a log file in the app's data folder.
     pub log_file: bool,
+    /// Also write the alert to the Windows Application event log.
+    pub event_log: bool,
 }
 
 impl Default for Responses {
@@ -330,6 +382,7 @@ impl Default for Responses {
             flash: false,
             block_program: false,
             log_file: false,
+            event_log: false,
         }
     }
 }
@@ -354,6 +407,9 @@ impl Responses {
         }
         if self.log_file {
             parts.push("write it to the log file");
+        }
+        if self.event_log {
+            parts.push("write it to the Windows event log");
         }
         match parts.split_last() {
             Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
@@ -518,6 +574,60 @@ pub struct Config {
     /// Missing in files from before it existed, hence its own default.
     #[serde(default)]
     pub offered_defaults: Vec<u64>,
+    /// Pop-ups, notifications, sounds and flashing are held back until this
+    /// time (Unix seconds). Alerts are still listed.
+    pub snoozed_until: Option<u64>,
+    /// Write every alert to the Windows event log, whatever its rule says.
+    pub event_log_all: bool,
+    /// Which security monitors run.
+    pub monitors: Monitors,
+    /// Keys of network devices whose going offline or coming back raises
+    /// [`ExternalKind::DeviceOnlineOffline`].
+    pub watched_devices: Vec<String>,
+}
+
+/// Switches and settings for the security monitors. Each one only reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Monitors {
+    /// Per-user and WinHTTP proxy settings.
+    pub proxy: bool,
+    /// DNS servers of each network adapter.
+    pub dns: bool,
+    /// Programs' files, signatures and versions.
+    pub programs: bool,
+    /// hosts, networks, protocol, services and lmhosts.
+    pub system_files: bool,
+    /// WiFi networks imitating yours.
+    pub wifi: bool,
+    /// Incoming Remote Desktop connections.
+    pub remote_desktop: bool,
+    /// Wiresight's own settings file.
+    pub settings_file: bool,
+    /// Random-looking host names (a warning sign).
+    pub domain_names: bool,
+    /// Minutes without keyboard or mouse input that count as being away;
+    /// 0 turns the summary off.
+    pub away_minutes: u32,
+    /// Show the summary even when nothing happened.
+    pub away_always: bool,
+}
+
+impl Default for Monitors {
+    fn default() -> Self {
+        Monitors {
+            proxy: true,
+            dns: true,
+            programs: true,
+            system_files: true,
+            wifi: true,
+            remote_desktop: true,
+            settings_file: true,
+            domain_names: true,
+            away_minutes: 10,
+            away_always: false,
+        }
+    }
 }
 
 /// Built-in rules that existed before [`Config::offered_defaults`] did.
@@ -572,6 +682,11 @@ impl Config {
             in_app: false,
             ..Responses::default()
         };
+        // A corner pop-up and nothing louder.
+        let popup = Responses {
+            desktop: true,
+            ..Responses::default()
+        };
         Config {
             rules: vec![
                 rule(
@@ -588,7 +703,7 @@ impl Config {
                     "New program online",
                     Severity::Notice,
                     Trigger::NewProgramOnNetwork,
-                    quiet,
+                    quiet.clone(),
                 ),
                 rule(
                     3,
@@ -678,7 +793,106 @@ impl Config {
                     Trigger::External {
                         kind: ExternalKind::ThreatListMatch,
                     },
-                    loud,
+                    loud.clone(),
+                ),
+                rule(
+                    20,
+                    "Proxy settings changed",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::ProxyChanged,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    21,
+                    "DNS servers changed",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::DnsChanged,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    22,
+                    "Program updated",
+                    Severity::Notice,
+                    Trigger::External {
+                        kind: ExternalKind::ProgramChanged,
+                    },
+                    quiet,
+                ),
+                rule(
+                    23,
+                    "Program signature changed",
+                    Severity::Alert,
+                    Trigger::External {
+                        kind: ExternalKind::ProgramSignatureChanged,
+                    },
+                    loud.clone(),
+                ),
+                rule(
+                    24,
+                    "System file changed",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::SystemFileChanged,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    25,
+                    "WiFi evil twin",
+                    Severity::Alert,
+                    Trigger::External {
+                        kind: ExternalKind::WifiEvilTwin,
+                    },
+                    loud.clone(),
+                ),
+                rule(
+                    26,
+                    "Remote Desktop connection",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::RemoteDesktop,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    27,
+                    "Settings changed by another program",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::SettingsTampered,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    28,
+                    "Watched device online or offline",
+                    Severity::Notice,
+                    Trigger::External {
+                        kind: ExternalKind::DeviceOnlineOffline,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    29,
+                    "While you were away",
+                    Severity::Notice,
+                    Trigger::External {
+                        kind: ExternalKind::WhileAway,
+                    },
+                    popup.clone(),
+                ),
+                rule(
+                    30,
+                    "Data plan limit",
+                    Severity::Warning,
+                    Trigger::External {
+                        kind: ExternalKind::DataPlan,
+                    },
+                    popup,
                 ),
             ],
             muted_findings: Vec::new(),
@@ -688,6 +902,10 @@ impl Config {
             popups: Popups::default(),
             watched_countries: Vec::new(),
             offered_defaults: Vec::new(),
+            snoozed_until: None,
+            event_log_all: false,
+            monitors: Monitors::default(),
+            watched_devices: Vec::new(),
         }
     }
 }
@@ -706,6 +924,12 @@ impl Config {
             Some((start, end)) => hour >= start || hour < end,
             None => false,
         }
+    }
+
+    /// Whether pop-ups, sounds and flashing are snoozed at `now` (Unix
+    /// seconds).
+    pub fn is_snoozed(&self, now: u64) -> bool {
+        self.snoozed_until.is_some_and(|until| until > now)
     }
 
     /// Whether `code` (an ISO country code) is on the watch list.
@@ -788,7 +1012,11 @@ fn program_key(name: &str, exe: Option<&Path>) -> String {
     }
 }
 
-fn programs<'a>(snapshot: &'a Snapshot, config: &Config) -> Vec<Program<'a>> {
+fn programs<'a>(
+    snapshot: &'a Snapshot,
+    config: &Config,
+    extra: &HashMap<String, Finding>,
+) -> Vec<Program<'a>> {
     let mut map: HashMap<String, Program<'a>> = HashMap::new();
     for process in &snapshot.processes {
         if process.info.pid == 0 {
@@ -814,6 +1042,11 @@ fn programs<'a>(snapshot: &'a Snapshot, config: &Config) -> Vec<Program<'a>> {
             worst: None,
         });
         add_process(entry, process, snapshot, config);
+        if let Some(exe) = exe
+            && let Some(finding) = extra.get(&exe.to_string_lossy().to_lowercase())
+        {
+            consider(entry, finding, config);
+        }
     }
     let mut list: Vec<Program> = map.into_values().collect();
     list.sort_by(|a, b| a.key.cmp(&b.key));
@@ -849,16 +1082,21 @@ fn add_process(entry: &mut Program, process: &ProcessEntry, snapshot: &Snapshot,
         }
     }
     for finding in &process.findings {
-        if config.muted_findings.contains(&finding.rule) {
-            continue;
-        }
-        if entry
-            .worst
-            .as_ref()
-            .is_none_or(|(s, _)| finding.severity > *s)
-        {
-            entry.worst = Some((finding.severity, finding.title.clone()));
-        }
+        consider(entry, finding, config);
+    }
+}
+
+/// Keep `finding` as the program's worst if it is, and not muted.
+fn consider(entry: &mut Program, finding: &Finding, config: &Config) {
+    if config.muted_findings.contains(&finding.rule) {
+        return;
+    }
+    if entry
+        .worst
+        .as_ref()
+        .is_none_or(|(s, _)| finding.severity > *s)
+    {
+        entry.worst = Some((finding.severity, finding.title.clone()));
     }
 }
 
@@ -877,6 +1115,9 @@ pub struct Engine {
     /// (rule, program) → recent (time, bytes).
     volumes: HashMap<(u64, String), VecDeque<(u64, f64)>>,
     last_eval: Option<u64>,
+    /// Warning signs worked out outside the collector (the domain
+    /// heuristics), by lower-case program path.
+    extra_findings: Arc<HashMap<String, Finding>>,
 }
 
 impl Engine {
@@ -896,7 +1137,14 @@ impl Engine {
             over_since: HashMap::new(),
             volumes: HashMap::new(),
             last_eval: None,
+            extra_findings: Arc::default(),
         }
+    }
+
+    /// Warning signs to add to those in the snapshots, by lower-case
+    /// program path.
+    pub fn set_extra_findings(&mut self, findings: Arc<HashMap<String, Finding>>) {
+        self.extra_findings = findings;
     }
 
     pub fn history(&self) -> &VecDeque<AlertEvent> {
@@ -1003,7 +1251,8 @@ impl Engine {
             .map_or(0.0, |last| now.saturating_sub(last) as f64)
             .min(60.0);
         self.last_eval = Some(now);
-        let list = programs(snapshot, config);
+        let extra = self.extra_findings.clone();
+        let list = programs(snapshot, config, &extra);
         let mut fired = Vec::new();
 
         // What is new since last time.
@@ -1573,6 +1822,96 @@ mod tests {
             rule.sentence(),
             "When a program keeps uploading above 2.0 MB/s for 2 minutes, list it under \
              Alerts and show a message in the app."
+        );
+    }
+
+    #[test]
+    fn monitor_rules_reach_old_configs() {
+        let mut old = Config::default();
+        old.rules.retain(|r| r.id <= 12);
+        old.offered_defaults.retain(|&id| id <= 12);
+        assert!(old.add_new_defaults());
+        for kind in [
+            ExternalKind::ProxyChanged,
+            ExternalKind::DnsChanged,
+            ExternalKind::ProgramChanged,
+            ExternalKind::ProgramSignatureChanged,
+            ExternalKind::SystemFileChanged,
+            ExternalKind::WifiEvilTwin,
+            ExternalKind::RemoteDesktop,
+            ExternalKind::SettingsTampered,
+            ExternalKind::DeviceOnlineOffline,
+            ExternalKind::WhileAway,
+            ExternalKind::DataPlan,
+        ] {
+            let rule = old
+                .rules
+                .iter()
+                .find(|r| r.trigger == Trigger::External { kind })
+                .unwrap_or_else(|| panic!("no rule for {kind:?}"));
+            assert!(!rule.responses.event_log, "event log is off by default");
+        }
+        let plan = old
+            .rules
+            .iter()
+            .find(|r| r.id == 30)
+            .expect("data plan rule");
+        assert_eq!(plan.name, "Data plan limit");
+        assert_eq!(plan.severity, Severity::Warning);
+        assert!(plan.responses.desktop);
+        // Ids are unique.
+        let mut ids: Vec<u64> = Config::default().rules.iter().map(|r| r.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), Config::default().rules.len());
+    }
+
+    #[test]
+    fn snooze_has_an_end() {
+        let mut config = Config::default();
+        assert!(!config.is_snoozed(100));
+        config.snoozed_until = Some(200);
+        assert!(config.is_snoozed(100));
+        assert!(!config.is_snoozed(200));
+    }
+
+    #[test]
+    fn extra_findings_fire_finding_rules() {
+        let config = only(AlertRule {
+            id: 1,
+            trigger: Trigger::Finding {
+                min_severity: Severity::Warning,
+            },
+            ..AlertRule::default()
+        });
+        let s = snapshot(vec![process(10, "bot.exe", vec![], 0.0)], vec![]);
+        let mut engine = Engine::load(None);
+        assert!(engine.evaluate(&s, &config, 1).is_empty());
+        let finding = Finding {
+            rule: RuleId::RandomLookingNames,
+            severity: Severity::Warning,
+            title: "Looks up random-looking names".into(),
+            detail: String::new(),
+        };
+        engine.set_extra_findings(Arc::new(HashMap::from([(
+            r"c:\apps\bot.exe".to_owned(),
+            finding,
+        )])));
+        let fired = engine.evaluate(&s, &config, 2);
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].message, "Looks up random-looking names");
+    }
+
+    #[test]
+    fn event_log_response_reads_naturally() {
+        let r = Responses {
+            in_app: false,
+            event_log: true,
+            ..Responses::default()
+        };
+        assert_eq!(
+            r.describe(),
+            "list it under Alerts and write it to the Windows event log"
         );
     }
 }

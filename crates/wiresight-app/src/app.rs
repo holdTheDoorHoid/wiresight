@@ -731,6 +731,7 @@ impl eframe::App for App {
         self.network_tick(&ctx);
         self.internet_tick(&ctx);
         self.remote_tick(&ctx);
+        self.monitors_tick(&ctx);
         self.run_tour(ui.ctx());
         self.show_toast(&ui.ctx().clone());
 

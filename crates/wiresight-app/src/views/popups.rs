@@ -45,6 +45,13 @@ pub(crate) struct PopupState {
     window_active: bool,
 }
 
+impl PopupState {
+    /// Take every pop-up off the screen.
+    pub(crate) fn clear(&mut self) {
+        self.cards.clear();
+    }
+}
+
 /// What the user did on a card.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CardAction {
@@ -170,6 +177,9 @@ impl App {
             return;
         }
         let now = Self::wall_clock();
+        if self.prefs.alerts.is_snoozed(now) {
+            return;
+        }
         let state = &mut self.alert_state.popups;
         state.muted.retain(|_, until| *until > now);
         if state.muted.contains_key(&event.rule_id) {

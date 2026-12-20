@@ -1,12 +1,20 @@
 //! Alerts: what fired and when, the warning signs on running programs, and
 //! (in Settings) the rules that decide what to watch and how to respond.
 
+use std::collections::HashMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, CornerRadius, Layout, RichText, Stroke, Ui};
 use wiresight_collect::alerting::{
-    self, AlertEvent, AlertRule, Direction, Engine, External, Notifier, Trigger,
+    self, AlertEvent, AlertRule, Direction, Engine, EventLevel, EventLog, External, ExternalKind,
+    Notifier, Trigger,
+};
+use wiresight_collect::monitors::{
+    self, Monitors, away::AwaySummary, away::AwayTracker, away::DataMeter, devices::DeviceWatch,
+    tamper::SettingsWatch,
 };
 use wiresight_core::{Finding, RuleId, Severity, Snapshot};
 
@@ -39,7 +47,53 @@ pub(crate) struct AlertState {
     notifier_failed: bool,
     pending: Vec<External>,
     pub popups: crate::views::popups::PopupState,
+    pub(crate) monitor: MonitorState,
 }
+
+/// The security monitors and the checks the app runs itself.
+#[derive(Debug, Default)]
+pub(crate) struct MonitorState {
+    service: Option<Monitors>,
+    start_error: Option<String>,
+    /// Settings last handed to the service.
+    applied: Option<alerting::Monitors>,
+    /// Snapshot last handed to the service.
+    sent: Option<Arc<Snapshot>>,
+    findings_revision: u64,
+    settings_file: SettingsWatch,
+    settings_checked: Option<Instant>,
+    away: AwayTracker,
+    idle_checked: Option<Instant>,
+    meter: DataMeter,
+    /// `taken_at` of the snapshot last added to the meter.
+    metered: u64,
+    pub(crate) devices: DeviceWatch,
+    pub(crate) devices_checked: Option<Instant>,
+    event_log: Option<EventLog>,
+    event_log_error: Option<String>,
+    status: Option<(Instant, monitors::Status)>,
+}
+
+/// Warning signs from the domain heuristics, by lower-case program path.
+/// Kept here so every list of warning signs ([`groups`]) shows them.
+static NAME_FINDINGS: Mutex<Option<Arc<HashMap<String, Finding>>>> = Mutex::new(None);
+
+fn name_findings() -> Option<Arc<HashMap<String, Finding>>> {
+    NAME_FINDINGS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// How often the settings file is compared with what the app wrote.
+const SETTINGS_CHECK: Duration = Duration::from_secs(3);
+
+/// Snooze lengths offered on the Alerts page and in the tray menu.
+pub(crate) const SNOOZE_CHOICES: [(&str, Duration); 3] = [
+    ("1 hour", Duration::from_secs(3600)),
+    ("8 hours", Duration::from_secs(8 * 3600)),
+    ("24 hours", Duration::from_secs(24 * 3600)),
+];
 
 impl AlertState {
     pub fn new() -> Self {
@@ -53,11 +107,12 @@ impl AlertState {
             notifier_failed: false,
             pending: Vec::new(),
             popups: Default::default(),
+            monitor: MonitorState::default(),
         }
     }
 }
 
-const ALL_RULE_IDS: [RuleId; 9] = [
+const ALL_RULE_IDS: [RuleId; 10] = [
     RuleId::InvalidSignature,
     RuleId::SystemNameOutsideWindows,
     RuleId::VirusTotalDetections,
@@ -67,6 +122,7 @@ const ALL_RULE_IDS: [RuleId; 9] = [
     RuleId::ListensOnAllInterfaces,
     RuleId::InboundRemoteDesktop,
     RuleId::ImageMissing,
+    RuleId::RandomLookingNames,
 ];
 
 fn rule_id_label(id: RuleId) -> &'static str {
@@ -80,6 +136,7 @@ fn rule_id_label(id: RuleId) -> &'static str {
         RuleId::ListensOnAllInterfaces => "Accepts connections from the network",
         RuleId::InboundRemoteDesktop => "Remote Desktop connection from outside",
         RuleId::ImageMissing => "Program file is missing",
+        RuleId::RandomLookingNames => "Random-looking host names",
     }
 }
 
@@ -99,13 +156,22 @@ pub struct Group {
 /// Muted warning signs and trusted programs are left out.
 pub fn groups(snapshot: &Snapshot, config: &alerting::Config) -> Vec<Group> {
     let mut out: Vec<Group> = Vec::new();
+    let extra = name_findings();
     for process in &snapshot.processes {
         if config.trusts(&process.info.name, process.info.exe.as_deref()) {
             continue;
         }
+        let added = extra
+            .as_ref()
+            .zip(process.info.exe.as_ref())
+            .and_then(|(map, exe)| {
+                map.get(&monitors::names::program_key(exe))
+                    .filter(|f| !process.findings.iter().any(|p| p.rule == f.rule))
+            });
         let findings: Vec<&Finding> = process
             .findings
             .iter()
+            .chain(added)
             .filter(|f| !config.muted_findings.contains(&f.rule))
             .collect();
         let Some(worst) = findings.iter().map(|f| f.severity).max() else {
@@ -287,10 +353,14 @@ impl App {
     /// Run the alert rules on a new snapshot and on reported events, and
     /// carry out the responses. Called every frame.
     pub(crate) fn run_alerts(&mut self, ctx: &egui::Context, new_snapshot: bool) {
+        // Right after the settings were saved, before anything else in this
+        // frame can change them.
+        self.check_settings_file();
         // The screenshot tour runs on sample data; keep it quiet.
         if self.touring() {
             return;
         }
+        self.take_name_findings();
         if new_snapshot && !self.prefs.alerts.watched_countries.is_empty() {
             self.watch_countries();
         }
@@ -312,7 +382,8 @@ impl App {
         }
         state.engine.save();
         let (_, hour, _) = alerting::local_time();
-        let quiet = config.is_quiet(hour);
+        let quiet = config.is_quiet(hour) || config.is_snoozed(now);
+        let event_log_all = config.event_log_all;
         let desktop_allowed = config.desktop_notifications;
         let mut toast = None;
         let mut sound = false;
@@ -324,6 +395,9 @@ impl App {
             let r = &event.responses;
             if r.log_file {
                 append_log(event);
+            }
+            if r.event_log || event_log_all {
+                Self::write_event_log(&mut state.monitor, event);
             }
             if r.block_program
                 && let Some(exe) = &event.exe
@@ -348,16 +422,20 @@ impl App {
                 && popups.style.windows()
                 && event.severity >= popups.min_severity
             {
-                if state.notifier.is_none() && !state.notifier_failed {
-                    state.notifier = Notifier::new();
-                    state.notifier_failed = state.notifier.is_none();
-                }
-                if let Some(n) = &state.notifier {
-                    n.show(
-                        &format!("{} · {}", event.rule_name, event.subject),
-                        &event.message,
-                        event.severity >= Severity::Warning,
-                    );
+                let title = format!("{} · {}", event.rule_name, event.subject);
+                let warning = event.severity >= Severity::Warning;
+                // The tray icon shows the notification when there is one, so
+                // only one Wiresight icon is ever in the notification area.
+                if let Some(tray) = self.shell.tray() {
+                    tray.notify(&title, &event.message, warning);
+                } else {
+                    if state.notifier.is_none() && !state.notifier_failed {
+                        state.notifier = Notifier::new();
+                        state.notifier_failed = state.notifier.is_none();
+                    }
+                    if let Some(n) = &state.notifier {
+                        n.show(&title, &event.message, warning);
+                    }
                 }
             }
             sound |= r.sound;
@@ -381,6 +459,485 @@ impl App {
             self.block_from_alert(&exe, &rule_name);
         }
         ctx.request_repaint();
+    }
+
+    /// Hold back pop-ups, notifications, sounds and flashing for
+    /// `duration`. Alerts are still listed. For the tray menu and the
+    /// Alerts page; [`SNOOZE_CHOICES`] lists the usual lengths.
+    pub(crate) fn snooze(&mut self, duration: Duration) {
+        let until = Self::wall_clock().saturating_add(duration.as_secs());
+        self.prefs.alerts.snoozed_until = Some(until);
+        self.alert_state.popups.clear();
+        self.notify(format!(
+            "Pop-ups and sounds snoozed for {}",
+            format::age(duration.as_secs())
+        ));
+    }
+
+    /// When a snooze ends (Unix seconds), while one is running.
+    pub(crate) fn snoozed_until(&self) -> Option<u64> {
+        self.prefs
+            .alerts
+            .snoozed_until
+            .filter(|&until| until > Self::wall_clock())
+    }
+
+    /// End a snooze now.
+    pub(crate) fn resume_alerts(&mut self) {
+        self.prefs.alerts.snoozed_until = None;
+    }
+
+    /// "Snooze" with its choices, or the time left and "Resume now". In a
+    /// right-to-left row when `rtl`.
+    fn snooze_control(&mut self, ui: &mut Ui, rtl: bool) {
+        let now = Self::wall_clock();
+        match self.snoozed_until() {
+            Some(until) => {
+                ui.ctx().request_repaint_after(Duration::from_secs(30));
+                let label = |ui: &mut Ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Snoozed, {} left",
+                            format::age(until.saturating_sub(now).max(60))
+                        ))
+                        .color(theme::WARNING),
+                    )
+                    .on_hover_text(
+                        "Pop-ups, notifications, sounds and flashing are held back. Alerts are \
+                         still listed.",
+                    );
+                };
+                if !rtl {
+                    label(ui);
+                }
+                if ui.button("Resume now").clicked() {
+                    self.resume_alerts();
+                }
+                if rtl {
+                    label(ui);
+                }
+            }
+            None => {
+                let mut chosen = None;
+                ui.menu_button("Snooze", |ui| {
+                    for (label, duration) in SNOOZE_CHOICES {
+                        if ui.button(label).clicked() {
+                            chosen = Some(duration);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(
+                    "Hold back pop-ups, notifications and sounds for a while. Alerts are still \
+                     listed.",
+                );
+                if let Some(duration) = chosen {
+                    self.snooze(duration);
+                }
+            }
+        }
+    }
+
+    /// Compare the settings file with what the app last wrote. Runs right
+    /// after the app saves its settings, so a difference is someone else's.
+    fn check_settings_file(&mut self) {
+        let monitor = &mut self.alert_state.monitor;
+        if !self.prefs.alerts.monitors.settings_file {
+            monitor.settings_file = SettingsWatch::default();
+            return;
+        }
+        if self.prefs_error.is_some()
+            || monitor
+                .settings_checked
+                .is_some_and(|t| t.elapsed() < SETTINGS_CHECK)
+        {
+            return;
+        }
+        monitor.settings_checked = Some(Instant::now());
+        let Some(file) = wiresight_collect::data_dir().map(|d| d.join("settings.json")) else {
+            return;
+        };
+        let bytes = std::fs::read(&file).ok();
+        let hash = bytes.as_deref().map(monitors::tamper::hash);
+        let prefs = &self.prefs;
+        let event = monitor
+            .settings_file
+            .check(hash.clone(), &file.display().to_string(), || {
+                let written = serde_json::to_vec_pretty(prefs)
+                    .ok()
+                    .map(|json| monitors::tamper::hash(&json));
+                written == hash
+                    || bytes
+                        .as_deref()
+                        .and_then(|b| serde_json::from_slice::<crate::prefs::Prefs>(b).ok())
+                        .is_some_and(|saved| saved == *prefs)
+            });
+        if let Some(event) = event {
+            self.raise_alert(event);
+        }
+    }
+
+    /// Pick up new warning signs from the domain heuristics.
+    fn take_name_findings(&mut self) {
+        let monitor = &mut self.alert_state.monitor;
+        let Some(service) = &monitor.service else {
+            return;
+        };
+        let (revision, findings) = service.findings();
+        if revision == monitor.findings_revision {
+            return;
+        }
+        monitor.findings_revision = revision;
+        *NAME_FINDINGS.lock().unwrap_or_else(|e| e.into_inner()) =
+            (!findings.is_empty()).then(|| findings.clone());
+        self.alert_state.engine.set_extra_findings(findings);
+    }
+
+    /// Write one alert to the Windows event log.
+    fn write_event_log(monitor: &mut MonitorState, event: &AlertEvent) {
+        if monitor.event_log.is_none() && monitor.event_log_error.is_none() {
+            match EventLog::open() {
+                Ok(log) => monitor.event_log = Some(log),
+                Err(e) => monitor.event_log_error = Some(e.to_string()),
+            }
+        }
+        let Some(log) = &monitor.event_log else {
+            return;
+        };
+        let (level, id) = match event.severity {
+            Severity::Notice => (EventLevel::Information, 1),
+            Severity::Warning => (EventLevel::Warning, 2),
+            Severity::Alert => (EventLevel::Error, 3),
+        };
+        let text = format!(
+            "Wiresight alert: {}\r\nSubject: {}\r\n{}",
+            event.rule_name, event.subject, event.message
+        );
+        if let Err(e) = log.write(level, id, &text) {
+            monitor.event_log_error = Some(e.to_string());
+        }
+    }
+
+    /// Runs every frame: start and feed the security monitors, collect
+    /// what they found, and notice the user coming back.
+    pub(crate) fn monitors_tick(&mut self, ctx: &egui::Context) {
+        // The screenshot tour runs on sample data; keep it quiet.
+        if self.touring() {
+            return;
+        }
+        let settings = self.prefs.alerts.monitors.clone();
+        let snapshot = self.snapshot.clone();
+        let monitor = &mut self.alert_state.monitor;
+        if monitor.service.is_none() && monitor.start_error.is_none() {
+            let repaint = ctx.clone();
+            match Monitors::spawn(settings.clone(), wiresight_collect::data_dir(), move || {
+                repaint.request_repaint();
+            }) {
+                Ok(service) => {
+                    monitor.service = Some(service);
+                    monitor.applied = Some(settings.clone());
+                }
+                Err(e) => monitor.start_error = Some(e.to_string()),
+            }
+        }
+        let mut events = Vec::new();
+        if let Some(service) = &monitor.service {
+            if monitor.applied.as_ref() != Some(&settings) {
+                service.set_settings(settings.clone());
+                monitor.applied = Some(settings);
+            }
+            if !monitor
+                .sent
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, &snapshot))
+            {
+                service.snapshot(snapshot.clone());
+                monitor.sent = Some(snapshot.clone());
+            }
+            events = service.take_events();
+        }
+        if snapshot.taken_at != monitor.metered {
+            monitor.metered = snapshot.taken_at;
+            monitor.meter.add(
+                snapshot.taken_at,
+                snapshot.net.received_per_sec + snapshot.net.sent_per_sec,
+            );
+        }
+        // A snooze that has run out is cleared, so Settings says so.
+        if self
+            .prefs
+            .alerts
+            .snoozed_until
+            .is_some_and(|until| until <= Self::wall_clock())
+        {
+            self.prefs.alerts.snoozed_until = None;
+        }
+        for event in events {
+            self.raise_alert(event);
+        }
+        self.away_tick();
+    }
+
+    /// Notice the user coming back after being away, and sum up what
+    /// happened meanwhile.
+    fn away_tick(&mut self) {
+        let minutes = self.prefs.alerts.monitors.away_minutes;
+        let monitor = &mut self.alert_state.monitor;
+        if minutes == 0 {
+            monitor.away = AwayTracker::default();
+            return;
+        }
+        if monitor
+            .idle_checked
+            .is_some_and(|t| t.elapsed() < Duration::from_secs(1))
+        {
+            return;
+        }
+        monitor.idle_checked = Some(Instant::now());
+        let Some((from, to)) = monitor.away.update(
+            Self::wall_clock(),
+            alerting::idle_seconds(),
+            alerting::session_locked(),
+            u64::from(minutes) * 60,
+        ) else {
+            return;
+        };
+        let mut summary = AwaySummary::from_history(
+            from,
+            to,
+            self.alert_state.engine.history(),
+            &self.prefs.alerts,
+        );
+        summary.bytes = self.alert_state.monitor.meter.between(from, to);
+        summary.blocked = self.blocked_between(from, to);
+        if summary.is_quiet() && !self.prefs.alerts.monitors.away_always {
+            return;
+        }
+        self.raise_alert(External {
+            kind: ExternalKind::WhileAway,
+            subject: "While you were away".to_owned(),
+            message: summary.message(),
+            pid: None,
+            exe: None,
+        });
+    }
+
+    /// Blocked connection attempts between two times, as far as the alert
+    /// history knows them (only when a rule lists firewall blocks).
+    fn blocked_between(&self, from: u64, to: u64) -> Option<u64> {
+        let rules: Vec<u64> = self
+            .prefs
+            .alerts
+            .rules
+            .iter()
+            .filter(|r| {
+                r.enabled
+                    && r.trigger
+                        == (Trigger::External {
+                            kind: ExternalKind::FirewallBlocked,
+                        })
+            })
+            .map(|r| r.id)
+            .collect();
+        if rules.is_empty() {
+            return None;
+        }
+        let count = self
+            .alert_state
+            .engine
+            .history()
+            .iter()
+            .filter(|e| rules.contains(&e.rule_id) && e.at >= from && e.at <= to)
+            .count();
+        Some(count as u64)
+    }
+
+    /// The monitor status, read at most once a second.
+    fn monitor_status(&mut self) -> Option<monitors::Status> {
+        let monitor = &mut self.alert_state.monitor;
+        let service = monitor.service.as_ref()?;
+        if monitor
+            .status
+            .as_ref()
+            .is_none_or(|(at, _)| at.elapsed() >= Duration::from_secs(1))
+        {
+            monitor.status = Some((Instant::now(), service.status()));
+        }
+        monitor.status.as_ref().map(|(_, s)| s.clone())
+    }
+
+    /// Settings › Alerts: the security monitors, the away summary and the
+    /// event log.
+    fn monitor_settings(&mut self, ui: &mut Ui) {
+        section(
+            ui,
+            "Security monitors",
+            "These watch settings and files that malware likes to change and raise the alert \
+             rules above. They only read: none of them changes anything, sends anything or \
+             needs administrator rights.",
+        );
+        let status = self.monitor_status();
+        if let Some(e) = &self.alert_state.monitor.start_error {
+            ui.label(
+                widgets::small(format!("The monitors could not start: {e}")).color(theme::ALERT),
+            );
+        }
+        let note = |ui: &mut Ui, text: String| {
+            ui.horizontal(|ui| {
+                ui.add_space(26.0);
+                ui.add(egui::Label::new(widgets::small(text)).wrap());
+            });
+        };
+        let m = &mut self.prefs.alerts.monitors;
+        ui.checkbox(
+            &mut m.proxy,
+            "Proxy settings, for you and for Windows services",
+        );
+        if m.proxy
+            && let Some(s) = &status
+        {
+            match (&s.proxy, &s.proxy_error) {
+                (_, Some(e)) => note(ui, format!("Could not read them: {e}")),
+                (Some(p), None) => note(ui, format!("{p}.")),
+                _ => {}
+            }
+        }
+        ui.checkbox(&mut m.dns, "DNS servers of each network adapter");
+        if m.dns
+            && let Some(s) = &status
+            && !s.dns.is_empty()
+        {
+            let list: Vec<String> = s
+                .dns
+                .iter()
+                .map(|(adapter, servers)| {
+                    let servers: Vec<String> = servers.iter().map(ToString::to_string).collect();
+                    format!("{adapter}: {}", servers.join(", "))
+                })
+                .collect();
+            note(ui, list.join("; "));
+        }
+        ui.checkbox(
+            &mut m.programs,
+            "Program files: updates, and files that lose or change their signature",
+        );
+        if m.programs
+            && let Some(s) = &status
+        {
+            note(
+                ui,
+                if s.programs_waiting > 0 {
+                    format!(
+                        "{} program files known; {} more being checked.",
+                        s.programs_known, s.programs_waiting
+                    )
+                } else {
+                    format!("{} program files known.", s.programs_known)
+                },
+            );
+        }
+        ui.checkbox(
+            &mut m.system_files,
+            "The hosts file and the other network files in drivers\\etc",
+        );
+        if m.system_files
+            && let Some(s) = &status
+        {
+            if let Some(e) = &s.system_files_error {
+                note(ui, format!("Could not read one of them: {e}"));
+            } else if !s.system_files.is_empty() {
+                let present: Vec<&str> = s
+                    .system_files
+                    .iter()
+                    .filter(|(_, exists)| *exists)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                note(ui, format!("Watching {}.", present.join(", ")));
+            }
+        }
+        ui.checkbox(&mut m.wifi, "WiFi networks that imitate yours (evil twins)");
+        if m.wifi
+            && let Some(s) = &status
+        {
+            note(ui, s.wifi.text());
+        }
+        ui.checkbox(
+            &mut m.remote_desktop,
+            "Remote Desktop connections to this PC",
+        );
+        if m.remote_desktop
+            && let Some(s) = &status
+            && s.rdp_port > 0
+        {
+            note(
+                ui,
+                format!(
+                    "Remote Desktop port {}; {} open session{}.",
+                    s.rdp_port,
+                    s.rdp_sessions,
+                    plural(s.rdp_sessions)
+                ),
+            );
+        }
+        ui.checkbox(
+            &mut m.settings_file,
+            "Wiresight's settings file changed by another program",
+        );
+        ui.checkbox(
+            &mut m.domain_names,
+            "Programs looking up many random-looking names (a warning sign)",
+        )
+        .on_hover_text(
+            "Uses the host names Wiresight already knows from this PC's DNS cache. Names \
+             under content delivery networks are left out.",
+        );
+
+        sub(ui, "While you were away");
+        ui.label(widgets::small(
+            "When you come back to the PC, one pop-up sums up the alerts, new programs, data \
+             used and blocked attempts since you left.",
+        ));
+        let m = &mut self.prefs.alerts.monitors;
+        field(ui, "Away after no input for", |ui| {
+            ui.add(
+                egui::DragValue::new(&mut m.away_minutes)
+                    .range(0..=720)
+                    .suffix(" min"),
+            );
+            ui.label(widgets::small(if m.away_minutes == 0 {
+                "off"
+            } else {
+                "or while the PC is locked"
+            }));
+        });
+        if m.away_minutes > 0 {
+            ui.checkbox(
+                &mut m.away_always,
+                "Show the summary even when nothing happened",
+            );
+        }
+
+        sub(ui, "Windows event log");
+        ui.checkbox(
+            &mut self.prefs.alerts.event_log_all,
+            "Write every alert to the Windows event log",
+        );
+        ui.add(
+            egui::Label::new(widgets::small(
+                "Alerts go to the Application log under the source \u{201c}Wiresight\u{201d}. \
+                 Each rule can also do this on its own. Event Viewer shows a note that the \
+                 event's description cannot be found before the text, because Wiresight does \
+                 not register itself in the registry.",
+            ))
+            .wrap(),
+        );
+        if let Some(e) = &self.alert_state.monitor.event_log_error {
+            ui.label(
+                widgets::small(format!("The event log could not be written: {e}"))
+                    .color(theme::WARNING),
+            );
+        }
     }
 
     /// Raise an alert for connections to countries on the watch list.
@@ -480,6 +1037,7 @@ impl App {
                     self.settings_section = crate::views::settings::Section::Alerts;
                     self.view = crate::app::View::Settings;
                 }
+                self.snooze_control(ui, true);
             });
         });
         ui.add_space(8.0);
@@ -756,6 +1314,11 @@ impl App {
                 self.test_popup();
             }
         }
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(widgets::muted("Snooze"));
+            self.snooze_control(ui, false);
+        });
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(4.0);
@@ -837,6 +1400,7 @@ impl App {
                 ui.checkbox(&mut r.sound, "Play the warning sound");
                 ui.checkbox(&mut r.flash, "Flash the taskbar button");
                 ui.checkbox(&mut r.log_file, "Write it to the alert log file");
+                ui.checkbox(&mut r.event_log, "Write it to the Windows event log");
                 ui.checkbox(&mut r.block_program, "Block the program with the firewall")
                     .on_hover_text(
                         "Adds a firewall rule that stops the program from connecting. Needs \
@@ -882,6 +1446,11 @@ impl App {
             }
         });
         self.alert_state.editing = editing;
+
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(4.0);
+        self.monitor_settings(ui);
 
         ui.add_space(12.0);
         ui.separator();

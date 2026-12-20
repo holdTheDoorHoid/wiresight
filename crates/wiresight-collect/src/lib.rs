@@ -12,6 +12,7 @@ mod hash;
 mod hosts;
 mod images;
 pub mod intel;
+pub mod monitors;
 pub mod quality;
 pub mod usage;
 pub mod virustotal;

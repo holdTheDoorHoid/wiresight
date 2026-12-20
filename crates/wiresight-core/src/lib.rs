@@ -4,6 +4,7 @@
 //! unit-tested on any platform.
 #![forbid(unsafe_code)]
 
+pub mod domains;
 pub mod model;
 pub mod rules;
 pub mod vt;

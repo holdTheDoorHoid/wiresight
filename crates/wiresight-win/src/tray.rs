@@ -430,23 +430,6 @@ impl Drop for Tray {
     }
 }
 
-/// Seconds since the last keyboard or mouse input anywhere in this session.
-pub fn idle_seconds() -> Option<u64> {
-    use windows::Win32::System::SystemInformation::GetTickCount;
-    use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
-    let mut info = LASTINPUTINFO {
-        cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
-        dwTime: 0,
-    };
-    // SAFETY: `info` is a live, correctly sized struct with cbSize set.
-    if !unsafe { GetLastInputInfo(&mut info) }.as_bool() {
-        return None;
-    }
-    // SAFETY: no arguments.
-    let now = unsafe { GetTickCount() };
-    Some(u64::from(now.wrapping_sub(info.dwTime)) / 1000)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,10 +447,5 @@ mod tests {
             let _ = DestroyIcon(icon);
         }
         assert!(make_icon(&rgba[..10], 16).is_none());
-    }
-
-    #[test]
-    fn idle_time_is_known() {
-        assert!(idle_seconds().is_some());
     }
 }

@@ -154,6 +154,11 @@ fn local_offset() -> i64 {
 }
 
 impl Shell {
+    /// The tray icon, when it is showing.
+    pub(crate) fn tray(&self) -> Option<&Tray> {
+        self.tray.as_ref()
+    }
+
     pub(crate) fn new(start_hidden: bool) -> Self {
         Shell {
             start_hidden,
@@ -299,36 +304,51 @@ impl App {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
-    /// A Windows notification from the tray icon, if there is one.
-    pub(crate) fn tray_notify(&self, title: &str, body: &str, warning: bool) -> bool {
-        match &self.shell.tray {
-            Some(tray) => {
-                tray.notify(title, body, warning);
-                true
-            }
-            None => false,
-        }
-    }
-
     fn tray_snooze(&mut self, minutes: u32) {
-        // Replaced by the alert engine's snooze when that is merged.
-        let _ = minutes;
+        if minutes == 0 {
+            self.resume_alerts();
+            self.notify("Pop-ups are back on.");
+        } else {
+            self.snooze(Duration::from_secs(u64::from(minutes) * 60));
+            self.notify(format!(
+                "Pop-ups, sounds and flashing are snoozed for {}. Alerts are still listed.",
+                if minutes >= 60 {
+                    format!(
+                        "{} hour{}",
+                        minutes / 60,
+                        if minutes == 60 { "" } else { "s" }
+                    )
+                } else {
+                    format!("{minutes} minutes")
+                }
+            ));
+        }
     }
 
     fn tray_snoozed_text(&self) -> Option<String> {
-        None
+        let until = self.snoozed_until()?;
+        let local = until as i64 + local_offset();
+        let secs = local.rem_euclid(86_400);
+        Some(format!(
+            "Snoozed until {:02}:{:02}",
+            secs / 3600,
+            (secs % 3600) / 60
+        ))
     }
 
-    /// Temporary: shown as a message until the data plan alert kind exists.
+    /// Raise the data plan alert; its rule decides how loudly.
     pub(crate) fn data_plan_warning(&mut self, over: bool, text: String) {
-        let title = if over {
-            "Data plan used up"
-        } else {
-            "Data plan"
-        };
-        if !self.tray_notify(title, &text, over) {
-            self.notify(text);
-        }
+        self.raise_alert(wiresight_collect::alerting::External {
+            kind: wiresight_collect::alerting::ExternalKind::DataPlan,
+            subject: if over {
+                "Data plan used up".to_owned()
+            } else {
+                "Data plan".to_owned()
+            },
+            message: text,
+            pid: None,
+            exe: None,
+        });
     }
 
     /// The small always-on-top graph.
