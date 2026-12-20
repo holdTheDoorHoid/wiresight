@@ -9,5 +9,6 @@ pub mod overview;
 pub mod processes;
 pub mod remote;
 pub mod settings;
+pub mod system;
 pub mod table;
 pub mod traffic;

@@ -24,6 +24,8 @@ mod neighbors;
 #[cfg(windows)]
 mod notify;
 #[cfg(windows)]
+mod pdh;
+#[cfg(windows)]
 mod process;
 #[cfg(windows)]
 mod resolvers;
@@ -72,6 +74,8 @@ pub use neighbors::{
 };
 #[cfg(windows)]
 pub use notify::{Notifier, local_time, warning_sound};
+#[cfg(windows)]
+pub use pdh::{CounterId, MemoryInfo, PerfQuery, memory_info};
 #[cfg(windows)]
 pub use process::{ProcessRow, image_path, list_processes, process_user};
 #[cfg(windows)]
@@ -311,6 +315,40 @@ mod fallback {
     }
     pub fn utc_offset_minutes(_unix_secs: i64) -> Option<i32> {
         None
+    }
+
+    // Performance counters (pdh.rs).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct CounterId(usize);
+    #[derive(Debug)]
+    pub struct PerfQuery;
+    impl PerfQuery {
+        pub fn open() -> Result<Self, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn add(&mut self, _path: &str) -> Result<CounterId, Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn collect(&mut self) -> Result<(), Error> {
+            Err(Error::Unsupported)
+        }
+        pub fn values(&self, _id: CounterId) -> Result<Vec<(String, f64)>, Error> {
+            Err(Error::Unsupported)
+        }
+    }
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    pub struct MemoryInfo {
+        pub commit_total: u64,
+        pub commit_limit: u64,
+        pub commit_peak: u64,
+        pub physical_total: u64,
+        pub physical_available: u64,
+        pub system_cache: u64,
+        pub paged_pool: u64,
+        pub nonpaged_pool: u64,
+    }
+    pub fn memory_info() -> Result<MemoryInfo, Error> {
+        Err(Error::Unsupported)
     }
 
     #[derive(Debug)]

@@ -13,6 +13,7 @@ mod hosts;
 mod images;
 pub mod intel;
 pub mod quality;
+mod resources;
 pub mod usage;
 pub mod virustotal;
 

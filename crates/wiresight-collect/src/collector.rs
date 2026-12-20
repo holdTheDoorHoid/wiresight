@@ -307,6 +307,8 @@ struct State {
     remotes: HashMap<IpAddr, RemoteAcc>,
     elevated: bool,
     last_save: Instant,
+    // Hardware use (resources.rs): sampled on its own thread.
+    resources: crate::resources::ResourceSampler,
 }
 
 fn environment() -> Environment {
@@ -462,6 +464,7 @@ impl State {
             remotes: HashMap::new(),
             elevated: wiresight_win::is_elevated(),
             last_save: Instant::now(),
+            resources: crate::resources::ResourceSampler::start(),
         })
     }
 
@@ -826,6 +829,7 @@ impl State {
             adapters,
             remote_hosts,
             elevated: self.elevated,
+            resources: self.resources.take(),
         }
     }
 
