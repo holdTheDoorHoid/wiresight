@@ -88,16 +88,34 @@ pub(crate) fn card(
         .show(ui, |ui| {
             ui.set_width(width - 24.0);
             ui.horizontal_top(|ui| {
-                // Round badge in the rating's colour, as in the alert list.
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
-                ui.painter().circle_filled(rect.center(), 17.0, color);
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    severity_icon(event.severity),
-                    egui::FontId::proportional(15.0),
-                    Color32::WHITE,
-                );
+                let program = crate::views::alerts::event_program(event)
+                    .filter(|_| crate::icons::enabled(ui.ctx()));
+                if let Some(program) = program {
+                    // The program's own icon, with a dot in the rating's
+                    // colour on its corner.
+                    let at = ui.cursor().min;
+                    ui.allocate_ui(Vec2::splat(34.0), |ui| {
+                        ui.add_space(1.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(1.0);
+                            widgets::program_icon_sized(ui, program, 32.0);
+                        });
+                    });
+                    let dot = at + Vec2::new(29.0, 29.0);
+                    ui.painter().circle_filled(dot, 7.0, theme::POPUP);
+                    ui.painter().circle_filled(dot, 5.5, color);
+                } else {
+                    // Round badge in the rating's colour, as in the alert list.
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+                    ui.painter().circle_filled(rect.center(), 17.0, color);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        severity_icon(event.severity),
+                        egui::FontId::proportional(15.0),
+                        Color32::WHITE,
+                    );
+                }
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
@@ -378,17 +396,23 @@ pub(crate) fn corner_position(
     Some(egui::pos2(x, y))
 }
 
-/// An alert for trying pop-ups out.
+/// An alert for trying pop-ups out. It names Wiresight itself, so it shows
+/// a program icon like real alerts do; with no program file given, it never
+/// offers to block anything.
 pub(crate) fn sample_event(now: u64) -> AlertEvent {
+    let subject = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .unwrap_or_else(|| "wiresight.exe".to_owned());
     AlertEvent {
         seq: 0,
         at: now,
         rule_id: 0,
         rule_name: "Test pop-up".to_owned(),
         severity: Severity::Warning,
-        subject: "example.exe".to_owned(),
+        subject,
         message: "This is how an alert will look. Nothing happened.".to_owned(),
-        pid: None,
+        pid: Some(std::process::id()),
         exe: None,
         responses: alerting::Responses::default(),
         acknowledged: true,

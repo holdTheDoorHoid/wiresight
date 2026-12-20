@@ -1372,6 +1372,7 @@ impl App {
                         ui.horizontal_wrapped(|ui| {
                             ui.add_space(84.0);
                             for (pid, name) in port.programs.iter().take(4) {
+                                widgets::program_icon(ui, name.as_str());
                                 if ui
                                     .link(RichText::new(format!("{name} ({pid})")).size(12.5))
                                     .on_hover_text("Show this process")

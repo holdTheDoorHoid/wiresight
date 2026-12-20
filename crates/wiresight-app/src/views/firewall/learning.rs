@@ -191,7 +191,12 @@ impl App {
                 .show(ui, |ui| {
                     for rule in &made {
                         action_badge(ui, rule.action);
-                        ui.label(rule.summary()).on_hover_text(rule.note.as_str());
+                        ui.horizontal(|ui| {
+                            if let Some(p) = &rule.program {
+                                widgets::program_icon(ui, p.as_path());
+                            }
+                            ui.label(rule.summary()).on_hover_text(rule.note.as_str());
+                        });
                         let source = match &rule.origin {
                             Origin::Profile(id) => profiles::by_id(id)
                                 .map_or_else(|| "Profile".to_owned(), |p| p.name.to_owned()),

@@ -20,6 +20,9 @@ mod eventlog;
 #[cfg(windows)]
 mod icmp;
 #[cfg(windows)]
+mod icon;
+mod icon_pixels;
+#[cfg(windows)]
 mod idle;
 #[cfg(windows)]
 mod localtime;
@@ -85,6 +88,9 @@ pub use etw::{FlowBytes, FlowKey, FlowProtocol, NetTrace};
 pub use eventlog::{EventLevel, EventLog};
 #[cfg(windows)]
 pub use icmp::{PingOptions, PingOutcome, ping};
+#[cfg(windows)]
+pub use icon::{program_icon, stock_icon};
+pub use icon_pixels::{Icon, MAX_ICON_SIZE, StockIcon};
 #[cfg(windows)]
 pub use idle::{idle_seconds, session_locked};
 #[cfg(windows)]
@@ -184,9 +190,16 @@ mod fallback {
         pub fn new() -> Option<Self> {
             None
         }
-        pub fn show(&self, _title: &str, _body: &str, _warning: bool) {}
+        pub fn show(&self, _title: &str, _body: &str, _warning: bool, _image: Option<super::Icon>) {
+        }
     }
     pub fn warning_sound() {}
+    pub fn program_icon(_path: &Path, _size: u32) -> Option<super::Icon> {
+        None
+    }
+    pub fn stock_icon(_kind: super::StockIcon, _size: u32) -> Option<super::Icon> {
+        None
+    }
     pub fn work_area() -> Option<(i32, i32, i32, i32)> {
         None
     }
@@ -237,7 +250,14 @@ mod fallback {
             None
         }
         pub fn set_state(&self, _state: TrayState) {}
-        pub fn notify(&self, _title: &str, _body: &str, _warning: bool) {}
+        pub fn notify(
+            &self,
+            _title: &str,
+            _body: &str,
+            _warning: bool,
+            _image: Option<super::Icon>,
+        ) {
+        }
     }
     /// Day of week (0 = Sunday), hour and minute; UTC off Windows.
     pub fn local_time() -> (u8, u8, u8) {

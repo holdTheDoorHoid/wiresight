@@ -297,6 +297,7 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
             let most = report.programs.first().map_or(1, |p| p.down + p.up).max(1);
             for p in report.programs.iter().take(LIST_ROWS) {
                 ui.horizontal(|ui| {
+                    widgets::program_icon(ui, widgets::Program::new(p.exe.as_deref(), &p.name));
                     let label = ui.add(egui::Label::new(p.name.as_str()).truncate());
                     if let Some(exe) = &p.exe {
                         label.on_hover_text(exe.display().to_string());
@@ -345,7 +346,10 @@ fn report_body(ui: &mut Ui, report: &Report, now: u64) {
                 ui.label(widgets::muted("No new programs."));
             }
             for p in report.new_programs.iter().take(LIST_ROWS) {
-                line(ui, &p.name, &reports::date_time(p.first));
+                ui.horizontal(|ui| {
+                    widgets::program_icon(ui, widgets::Program::new(p.exe.as_deref(), &p.name));
+                    line(ui, &p.name, &reports::date_time(p.first));
+                });
             }
             more(ui, report.new_programs.len());
             ui.add_space(8.0);

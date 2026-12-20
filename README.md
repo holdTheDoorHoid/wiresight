@@ -69,6 +69,10 @@ cloud service behind it.
   when using this, so nothing running as you can swap the program that gets
   those rights. The mini viewer is a small traffic graph that stays on
   top. *Incognito* stops recording history for everything or chosen programs.
+- **Program icons** – each program's own icon beside its name in every list,
+  table and pop-up, read from the program file itself (nothing is bundled or
+  downloaded). Programs without one get Windows' generic program icon, and the
+  service host its gears. Turn them off in Settings › Display.
 - **Pause** freezes the lists so they hold still while you read them.
 - **Alerts** – a list of what happened and when, driven by alert rules you
   set in Settings. A rule watches for one thing and decides what to do:

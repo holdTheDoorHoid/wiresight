@@ -516,7 +516,16 @@ impl App {
         if let Some(h) = users.first() {
             widgets::caption(ui, "On this PC");
             grid(ui, "addr-local", |ui| {
-                row(ui, "Programs", &h.programs.join(", "), false, action);
+                if !h.programs.is_empty() {
+                    ui.label(widgets::muted("Programs"));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for name in &h.programs {
+                            widgets::program_label(ui, name.as_str(), name.as_str());
+                        }
+                    });
+                    ui.end_row();
+                }
                 row(
                     ui,
                     "Open connections",

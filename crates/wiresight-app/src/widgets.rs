@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::columns::TableColumn;
 use crate::format;
+pub use crate::icons::Program;
 use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
 use wiresight_collect::Pattern;
 
@@ -599,6 +600,87 @@ pub fn bytes_text(bytes: u64) -> RichText {
         RichText::new("–").color(FAINT)
     } else {
         RichText::new(format::bytes(bytes))
+    }
+}
+
+/// Side of a program icon in lists and tables, in points. Fits the usual
+/// table row without making it taller.
+pub const PROGRAM_ICON: f32 = 16.0;
+
+/// The program's own icon, [`PROGRAM_ICON`] points square, or a plain
+/// window shape while it is being read or when it has none. Draws nothing
+/// when program icons are switched off in Settings › Display. Put it before
+/// the name in a horizontal layout (table cells are horizontal already).
+pub fn program_icon<'a>(ui: &mut Ui, program: impl Into<Program<'a>>) {
+    program_icon_sized(ui, program, PROGRAM_ICON);
+}
+
+/// [`program_icon`] at another size, such as in pop-ups.
+pub fn program_icon_sized<'a>(ui: &mut Ui, program: impl Into<Program<'a>>, side: f32) {
+    let image = crate::icons::image(ui.ctx(), program.into(), side);
+    if matches!(image, crate::icons::Image::Off) {
+        return;
+    }
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let rect = egui::emath::GuiRounding::round_to_pixels(rect, ui.pixels_per_point());
+    match image {
+        crate::icons::Image::Texture(texture) => {
+            ui.painter().image(
+                texture.id(),
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        _ => {
+            // A neutral window: frame with a title bar.
+            let r = rect.shrink(side * 0.1);
+            let stroke = Stroke::new(1.0, FAINT);
+            ui.painter().rect(
+                r,
+                CornerRadius::same(2),
+                FAINT.gamma_multiply(0.15),
+                stroke,
+                StrokeKind::Inside,
+            );
+            let bar = r.top() + r.height() * 0.3;
+            ui.painter().hline(r.x_range(), bar, stroke);
+        }
+    }
+}
+
+/// A program's icon followed by its name. Returns the name's response.
+pub fn program_label<'a>(
+    ui: &mut Ui,
+    program: impl Into<Program<'a>>,
+    text: impl Into<egui::WidgetText>,
+) -> egui::Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        program_icon(ui, program);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
+impl<'a> From<&'a std::path::Path> for Program<'a> {
+    fn from(path: &'a std::path::Path) -> Self {
+        Program::path(path)
+    }
+}
+
+impl<'a> From<&'a str> for Program<'a> {
+    fn from(name: &'a str) -> Self {
+        Program::name(name)
+    }
+}
+
+impl<'a> From<&'a wiresight_core::ProcessInfo> for Program<'a> {
+    fn from(info: &'a wiresight_core::ProcessInfo) -> Self {
+        Program::new(info.exe.as_deref(), &info.name)
     }
 }
 

@@ -8,6 +8,7 @@ mod app;
 mod cli;
 mod columns;
 mod format;
+mod icons;
 mod prefs;
 mod theme;
 mod views;

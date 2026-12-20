@@ -519,6 +519,10 @@ impl App {
                                         )
                                         .on_hover_text(tip);
                                     }
+                                    ProcCol::Name => {
+                                        widgets::program_icon(ui, &process.info);
+                                        table::cell(ui, col, cell_text(entry, col, now, measuring));
+                                    }
                                     _ => {
                                         table::cell(ui, col, cell_text(entry, col, now, measuring))
                                     }
@@ -563,6 +567,7 @@ impl App {
         let info = &process.info;
 
         ui.horizontal(|ui| {
+            widgets::program_icon_sized(ui, info, 32.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
                 ui.add(

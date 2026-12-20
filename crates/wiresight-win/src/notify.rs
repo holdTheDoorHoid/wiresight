@@ -13,8 +13,8 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_USER, NIIF_WARNING, NIM_ADD,
+    NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE,
@@ -26,6 +26,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::w;
 
+use crate::icon::{IconGuard, balloon_icon};
+use crate::icon_pixels::Icon;
+
 /// Posted to the window when a message is waiting in the channel.
 const WM_WAKE: u32 = WM_APP + 1;
 
@@ -34,6 +37,7 @@ enum Job {
         title: String,
         body: String,
         warning: bool,
+        image: Option<Icon>,
     },
 }
 
@@ -135,6 +139,9 @@ fn run(jobs: Receiver<Job>, ready: Sender<Option<isize>>) {
         return;
     }
 
+    // The picture of the last notification, kept alive while it may be on
+    // screen and freed when the next one replaces it.
+    let mut _balloon: Option<IconGuard> = None;
     let mut msg = MSG::default();
     // SAFETY: standard message loop on the thread that owns `hwnd`.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -145,17 +152,29 @@ fn run(jobs: Receiver<Job>, ready: Sender<Option<isize>>) {
                         title,
                         body,
                         warning,
+                        image,
                     } => {
+                        let picture = balloon_icon(image.as_ref());
                         let mut note = icon_data(hwnd);
                         note.uFlags = NIF_INFO;
-                        note.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+                        note.dwInfoFlags = match &picture {
+                            // The program's own icon, shown large.
+                            Some(p) => {
+                                note.hBalloonIcon = p.0;
+                                NIIF_USER | NIIF_LARGE_ICON
+                            }
+                            None if warning => NIIF_WARNING,
+                            None => NIIF_INFO,
+                        };
                         fill(&mut note.szInfoTitle, &title);
                         fill(&mut note.szInfo, &body);
                         // SAFETY: `note` is valid and refers to the icon
-                        // added above.
+                        // added above; the balloon icon stays alive until
+                        // the next notification.
                         unsafe {
                             let _ = Shell_NotifyIconW(NIM_MODIFY, &note);
                         }
+                        _balloon = picture;
                     }
                 }
             }
@@ -205,12 +224,15 @@ impl Notifier {
     }
 
     /// Show a notification. Long text is cut to what Windows allows
-    /// (63 characters of title, 255 of text).
-    pub fn show(&self, title: &str, body: &str, warning: bool) {
+    /// (63 characters of title, 255 of text). `image`, such as the
+    /// program's own icon (32 × 32 works best), replaces the information or
+    /// warning symbol.
+    pub fn show(&self, title: &str, body: &str, warning: bool, image: Option<Icon>) {
         let job = Job::Show {
             title: title.to_owned(),
             body: body.to_owned(),
             warning,
+            image,
         };
         if self.jobs.send(job).is_ok() {
             self.post(WM_WAKE);
@@ -297,6 +319,7 @@ mod tests {
             "Wiresight test",
             "If you can read this, notifications work.",
             false,
+            crate::program_icon(std::path::Path::new(r"C:\Windows\explorer.exe"), 32),
         );
         warning_sound();
         std::thread::sleep(std::time::Duration::from_secs(6));

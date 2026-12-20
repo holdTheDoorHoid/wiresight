@@ -755,10 +755,17 @@ impl App {
                 if !h.org.is_empty() {
                     facts.push(h.org.clone());
                 }
-                if !h.programs.is_empty() {
-                    facts.push(h.programs.join(", "));
-                }
                 ui.label(RichText::new(facts.join(" · ")).color(FAINT).size(12.0));
+                if !h.programs.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        for name in &h.programs {
+                            widgets::program_icon_sized(ui, name.as_str(), 14.0);
+                            ui.label(RichText::new(name.as_str()).color(FAINT).size(12.0));
+                            ui.add_space(4.0);
+                        }
+                    });
+                }
             }
             if stat.hosts.len() > 12 {
                 ui.label(widgets::small(format!(

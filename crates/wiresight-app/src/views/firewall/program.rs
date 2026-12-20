@@ -50,14 +50,19 @@ impl App {
             ui.set_width(560.0);
             let path = PathBuf::from(panel.program.trim().trim_matches('"'));
             let valid = path.is_absolute();
-            ui.label(
-                widgets::strong(if valid {
-                    format!("Firewall settings for {}", program_name(&path))
-                } else {
-                    "Firewall settings for a program".to_owned()
-                })
-                .size(18.0),
-            );
+            ui.horizontal(|ui| {
+                if valid {
+                    widgets::program_icon_sized(ui, path.as_path(), 24.0);
+                }
+                ui.label(
+                    widgets::strong(if valid {
+                        format!("Firewall settings for {}", program_name(&path))
+                    } else {
+                        "Firewall settings for a program".to_owned()
+                    })
+                    .size(18.0),
+                );
+            });
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add(

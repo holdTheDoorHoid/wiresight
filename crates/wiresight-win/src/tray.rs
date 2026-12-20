@@ -10,18 +10,20 @@ use std::thread::JoinHandle;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING, NIM_ADD, NIM_DELETE,
-    NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_LARGE_ICON, NIIF_USER, NIIF_WARNING,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateIcon, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyIcon,
-    DestroyMenu, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW, HICON, MF_CHECKED,
-    MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassW,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu,
-    WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL,
-    WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, GetCursorPos, GetMessageW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING,
+    MSG, PostMessageW, PostQuitMessage, RegisterClassW, SetForegroundWindow, TPM_BOTTOMALIGN,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_NULL, WM_RBUTTONUP, WNDCLASSW, WS_POPUP,
 };
 use windows::core::{HSTRING, w};
+
+use crate::icon::{IconGuard, balloon_icon, make_icon};
+use crate::icon_pixels::Icon;
 
 /// Posted to the window when a job is waiting in the channel.
 const WM_WAKE: u32 = WM_APP + 11;
@@ -57,6 +59,7 @@ enum Job {
         title: String,
         body: String,
         warning: bool,
+        image: Option<Icon>,
     },
 }
 
@@ -102,24 +105,6 @@ extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
     }
     // SAFETY: forwarding the arguments Windows passed us, unchanged.
     unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
-}
-
-/// Build an icon from straight RGBA pixels, `size` × `size`.
-fn make_icon(rgba: &[u8], size: i32) -> Option<HICON> {
-    let side = usize::try_from(size).ok()?;
-    if rgba.len() != side * side * 4 {
-        return None;
-    }
-    // Colour bits as BGRA; the AND mask is all zeros because the alpha
-    // channel decides transparency for 32-bit icons.
-    let mut bgra = Vec::with_capacity(rgba.len());
-    for px in rgba.as_chunks::<4>().0 {
-        bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
-    }
-    let mask = vec![0u8; side.div_ceil(8).next_multiple_of(2) * side];
-    // SAFETY: both buffers are live for the call and sized for a
-    // `size`×`size` icon (1-bit mask rows padded to 16 bits, 32-bit colour).
-    unsafe { CreateIcon(None, size, size, 1, 32, mask.as_ptr(), bgra.as_ptr()) }.ok()
 }
 
 const ID_OPEN: usize = 1;
@@ -263,29 +248,30 @@ fn run(setup: Setup, ready: Sender<Option<isize>>) {
             return;
         }
     };
-    let hicon = make_icon(&icon, size);
+    let side = u32::try_from(size).unwrap_or(0);
+    let hicon = make_icon(&icon, side, side);
     let mut data = icon_data(hwnd);
     data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
     data.uCallbackMessage = WM_TRAY;
-    if let Some(hicon) = hicon {
-        data.hIcon = hicon;
+    if let Some(hicon) = &hicon {
+        data.hIcon = hicon.0;
     }
     fill(&mut data.szTip, "Wiresight");
     // SAFETY: `data` is a valid NOTIFYICONDATAW for our own window.
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &data) }.as_bool();
     let _ = ready.send(added.then_some(hwnd.0 as isize));
     if !added {
-        // SAFETY: our own window and icon, on this thread.
+        // SAFETY: our own window, on this thread. The icon's guard frees it.
         unsafe {
             let _ = DestroyWindow(hwnd);
-            if let Some(hicon) = hicon {
-                let _ = DestroyIcon(hicon);
-            }
         }
         return;
     }
 
     let mut state = TrayState::default();
+    // The picture of the last notification, kept alive while it may be on
+    // screen and freed when the next one replaces it.
+    let mut _balloon: Option<IconGuard> = None;
     let mut msg = MSG::default();
     // SAFETY: standard message loop on the thread that owns `hwnd`.
     while unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool() {
@@ -308,16 +294,28 @@ fn run(setup: Setup, ready: Sender<Option<isize>>) {
                         title,
                         body,
                         warning,
+                        image,
                     } => {
+                        let picture = balloon_icon(image.as_ref());
                         let mut note = icon_data(hwnd);
                         note.uFlags = NIF_INFO;
-                        note.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+                        note.dwInfoFlags = match &picture {
+                            // The program's own icon, shown large.
+                            Some(p) => {
+                                note.hBalloonIcon = p.0;
+                                NIIF_USER | NIIF_LARGE_ICON
+                            }
+                            None if warning => NIIF_WARNING,
+                            None => NIIF_INFO,
+                        };
                         fill(&mut note.szInfoTitle, &title);
                         fill(&mut note.szInfo, &body);
-                        // SAFETY: valid data for the icon added above.
+                        // SAFETY: valid data for the icon added above; the
+                        // balloon icon stays alive until the next notification.
                         unsafe {
                             let _ = Shell_NotifyIconW(NIM_MODIFY, &note);
                         }
+                        _balloon = picture;
                     }
                 }
             }
@@ -344,13 +342,12 @@ fn run(setup: Setup, ready: Sender<Option<isize>>) {
         unsafe { DispatchMessageW(&msg) };
     }
     // SAFETY: removes our own icon and window, on the thread that made them.
+    // The icon handles are freed by their guards afterwards.
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &icon_data(hwnd));
         let _ = DestroyWindow(hwnd);
-        if let Some(hicon) = hicon {
-            let _ = DestroyIcon(hicon);
-        }
     }
+    drop(hicon);
 }
 
 impl Tray {
@@ -407,12 +404,15 @@ impl Tray {
         }
     }
 
-    /// Show a Windows notification from the tray icon.
-    pub fn notify(&self, title: &str, body: &str, warning: bool) {
+    /// Show a Windows notification from the tray icon. `image`, such as
+    /// the program's own icon (32 × 32 works best), replaces the
+    /// information or warning symbol.
+    pub fn notify(&self, title: &str, body: &str, warning: bool, image: Option<Icon>) {
         let job = Job::Notify {
             title: title.to_owned(),
             body: body.to_owned(),
             warning,
+            image,
         };
         if self.jobs.send(job).is_ok() {
             self.post(WM_WAKE);
@@ -427,25 +427,5 @@ impl Drop for Tray {
         {
             let _ = thread.join();
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icon_is_built_from_pixels() {
-        let size = 16;
-        let mut rgba = Vec::new();
-        for i in 0..size * size {
-            rgba.extend_from_slice(&[(i % 255) as u8, 80, 200, 255]);
-        }
-        let icon = make_icon(&rgba, size).expect("icon");
-        // SAFETY: destroying the icon created just above.
-        unsafe {
-            let _ = DestroyIcon(icon);
-        }
-        assert!(make_icon(&rgba[..10], 16).is_none());
     }
 }

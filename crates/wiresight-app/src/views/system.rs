@@ -533,7 +533,28 @@ fn top_gpu_card(ui: &mut Ui, snapshot: &Snapshot) -> Option<u32> {
         } else {
             format!("–{memory}")
         };
-        let response = meter_row(ui, &name, 170.0, p.percent / top, theme::OK, &value, 130.0)
+        let response = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let before = ui.cursor().min.x;
+                match snapshot.process(p.pid) {
+                    Some(e) => widgets::program_icon(ui, &e.info),
+                    None => widgets::program_icon(ui, ""),
+                }
+                // Keep the meters lined up whether or not icons are shown.
+                let used = ui.cursor().min.x - before;
+                let label_width = 170.0 - used;
+                meter_row(
+                    ui,
+                    &name,
+                    label_width,
+                    p.percent / top,
+                    theme::OK,
+                    &value,
+                    130.0,
+                )
+            })
+            .inner
             .on_hover_text(format!(
                 "Process {}. Busiest engine: {}. Click for details.",
                 p.pid,

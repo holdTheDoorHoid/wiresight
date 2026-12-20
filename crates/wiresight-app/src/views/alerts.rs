@@ -218,6 +218,15 @@ pub fn groups(snapshot: &Snapshot, config: &alerting::Config) -> Vec<Group> {
     out
 }
 
+/// The program an alert is about, when it is about one (not a device, a
+/// host or the internet connection).
+pub(crate) fn event_program(event: &AlertEvent) -> Option<widgets::Program<'_>> {
+    // Some program alerts are titled with the address it talked to.
+    let named = event.pid.is_some() && event.subject.parse::<std::net::IpAddr>().is_err();
+    (event.exe.is_some() || named)
+        .then(|| widgets::Program::new(event.exe.as_deref(), &event.subject))
+}
+
 fn append_log(event: &AlertEvent) {
     let Some(dir) = wiresight_collect::data_dir() else {
         return;
@@ -424,17 +433,20 @@ impl App {
             {
                 let title = format!("{} · {}", event.rule_name, event.subject);
                 let warning = event.severity >= Severity::Warning;
+                // The program's own icon in place of the warning symbol.
+                let image =
+                    event_program(event).and_then(|p| crate::icons::notification_icon(ctx, p));
                 // The tray icon shows the notification when there is one, so
                 // only one Wiresight icon is ever in the notification area.
                 if let Some(tray) = self.shell.tray() {
-                    tray.notify(&title, &event.message, warning);
+                    tray.notify(&title, &event.message, warning, image);
                 } else {
                     if state.notifier.is_none() && !state.notifier_failed {
                         state.notifier = Notifier::new();
                         state.notifier_failed = state.notifier.is_none();
                     }
                     if let Some(n) = &state.notifier {
-                        n.show(&title, &event.message, warning);
+                        n.show(&title, &event.message, warning, image);
                     }
                 }
             }
@@ -1121,6 +1133,9 @@ impl App {
                             ui.allocate_ui(egui::vec2(72.0, 22.0), |ui| {
                                 widgets::badge(ui, event.severity.label(), color);
                             });
+                            if let Some(program) = event_program(event) {
+                                widgets::program_icon(ui, program);
+                            }
                             let title = widgets::strong(event.subject.as_str());
                             ui.label(if event.acknowledged {
                                 title
@@ -1201,6 +1216,11 @@ impl App {
                     let shown = frame.show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal(|ui| {
+                            widgets::program_icon_sized(
+                                ui,
+                                widgets::Program::new(group.exe.as_deref(), &group.name),
+                                20.0,
+                            );
                             ui.label(widgets::strong(group.name.as_str()).size(16.0));
                             if group.pids.len() > 1 {
                                 ui.label(widgets::muted(format!("× {}", group.pids.len())));

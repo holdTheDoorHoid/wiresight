@@ -190,6 +190,7 @@ impl App {
         .map_err(|e| e.to_string())?;
         let snapshot = collector.snapshot();
         let ctx = &cc.egui_ctx;
+        crate::icons::install(ctx, prefs.appearance.program_icons);
         Ok(App {
             settings_section: crate::views::settings::Section::default(),
             firewall_page: crate::views::firewall::Page::new(ctx, &prefs),
@@ -748,6 +749,8 @@ impl eframe::App for App {
         self.sync_prefs();
         let fresh = self.pull_snapshot();
         let ctx = ui.ctx().clone();
+        crate::icons::set_enabled(&ctx, self.prefs.appearance.program_icons);
+        crate::icons::learn(&ctx, &self.snapshot);
         self.shell_tick(&ctx);
         self.data_plan_tick(fresh);
         self.run_alerts(&ctx, fresh);

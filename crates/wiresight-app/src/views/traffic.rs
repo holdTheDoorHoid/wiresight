@@ -18,7 +18,7 @@ use crate::prefs::UsageWindow;
 use crate::theme::{self, FAINT, MUTED};
 use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
-use crate::widgets::{self, card};
+use crate::widgets::{self, Program, card};
 
 /// Most rows the usage table shows.
 const USAGE_ROWS: usize = 200;
@@ -204,6 +204,7 @@ pub(crate) fn now_list(ui: &mut Ui, rows: &[NowRow], limit: usize) -> Option<u32
                     } else {
                         row.name.clone()
                     };
+                    widgets::program_icon(ui, row.name.as_str());
                     ui.add(egui::Label::new(name).truncate().selectable(false));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         ui.label(
@@ -243,6 +244,7 @@ pub(crate) fn over_time_list(ui: &mut Ui, rows: &[UsageRow], limit: usize) -> Op
     for row in active.into_iter().take(limit) {
         let response = ui
             .horizontal(|ui| {
+                widgets::program_icon(ui, Program::new(row.exe.as_deref(), &row.name));
                 ui.add_sized(
                     Vec2::new(ui.available_width() * 0.34, 20.0),
                     egui::Label::new(row.name.as_str())
@@ -689,6 +691,10 @@ impl App {
                         for &col in UsageCol::ALL {
                             row.col(|ui| match col {
                                 UsageCol::Program => {
+                                    widgets::program_icon(
+                                        ui,
+                                        Program::new(r.exe.as_deref(), &r.name),
+                                    );
                                     let label = ui.add(
                                         egui::Label::new(r.name.as_str())
                                             .selectable(false)
@@ -907,6 +913,9 @@ impl App {
                             });
                         }
                         row.col(|ui| {
+                            if let Some(first) = h.programs.first() {
+                                widgets::program_icon(ui, first.as_str());
+                            }
                             let text = h.programs.join(", ");
                             let response = ui.add(
                                 egui::Label::new(RichText::new(text).color(MUTED))
@@ -1083,6 +1092,11 @@ fn group_table(
                                 RichText::new(format!("{:.1}%", r.share * 100.0)).color(MUTED)
                             }
                         };
+                        if col == BreakCol::Programs
+                            && let Some(first) = r.programs.first()
+                        {
+                            widgets::program_icon(ui, first.as_str());
+                        }
                         if matches!(col, BreakCol::Name | BreakCol::Detail | BreakCol::Programs) {
                             let tip = text.text().to_owned();
                             ui.add(egui::Label::new(text).selectable(false).truncate())

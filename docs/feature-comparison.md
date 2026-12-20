@@ -75,7 +75,7 @@ Status key:
 | Bandwidth average monitor (Free) | Have | Rate and volume rules per program or whole PC. |
 | VirusTotal results (Free) | Have | |
 | Alert history, unread count, mark all as read (Free) | Have | |
-| Desktop alerts (Free) | Have | Own corner pop-ups or Windows notifications. |
+| Desktop alerts (Free) | Have | Own corner pop-ups or Windows notifications, with the program's own icon. |
 | Send alerts to the Windows Event Log (Free) | Built | |
 | Snooze alerts for 24 hours (Free) | Built | 1 hour, 8 hours or 24 hours. |
 | Remote GlassWire connections alert | Not planned | No remote access to watch; see below. |
@@ -91,6 +91,7 @@ Status key:
 | Mini viewer, always-on-top graph (Premium) | Built | |
 | Skins and themes, graph colours (Premium) | Partial | One indigo theme; six graph colour sets including your own in and out colours. No light theme yet. |
 | Run at startup, tray icon (Free) | Built | Tray menu: open, snooze, incognito, mini viewer, quit. Closing can hide to the tray. |
+| Program icons beside program names (Free) | Built | Read from each program's own file; generic icon when it has none, gears for service hosts. Can be turned off in Settings › Display. |
 | Use system time format (Free) | Have | Times follow Windows' clock. |
 | Clear history (Free) | Have | |
 | Admin password for settings (Free) | Not planned | A password inside the app is easy to bypass; firewall changes already need Windows administrator rights. |

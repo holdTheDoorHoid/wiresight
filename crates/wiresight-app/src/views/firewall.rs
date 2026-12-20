@@ -2133,6 +2133,9 @@ impl App {
                         .on_hover_text(tip);
                     });
                     row.col(|ui| {
+                        if let Some(p) = &rule.program {
+                            widgets::program_icon(ui, p.as_path());
+                        }
                         let text = rule
                             .program_name()
                             .unwrap_or_else(|| "Every program".into());
@@ -2247,8 +2250,11 @@ impl App {
                     .spacing([18.0, 8.0])
                     .show(ui, |ui| {
                         for (program, count, last, places) in &waiting {
-                            ui.label(widgets::strong(program_name(program)))
-                                .on_hover_text(program.display().to_string());
+                            ui.horizontal(|ui| {
+                                widgets::program_icon(ui, program.as_path());
+                                ui.label(widgets::strong(program_name(program)))
+                                    .on_hover_text(program.display().to_string());
+                            });
                             ui.label(widgets::small(format!(
                                 "{count} attempts to {places} place{}",
                                 if *places == 1 { "" } else { "s" }
@@ -2377,6 +2383,10 @@ impl App {
                             }
                         });
                         row.col(|ui| {
+                            match &entry.program {
+                                Some(p) => widgets::program_icon(ui, p.as_path()),
+                                None => widgets::program_icon(ui, entry.name().as_str()),
+                            }
                             let label =
                                 ui.add(egui::Label::new(entry.name()).selectable(false).truncate());
                             if let Some(p) = &entry.program {
@@ -2515,7 +2525,12 @@ impl App {
                 .show(ui, |ui| {
                     for rule in &rules {
                         action_badge(ui, rule.action);
-                        ui.label(rule.summary());
+                        ui.horizontal(|ui| {
+                            if let Some(p) = &rule.program {
+                                widgets::program_icon(ui, p.as_path());
+                            }
+                            ui.label(rule.summary());
+                        });
                         let text = RichText::new(lasts(rule.lifetime, now));
                         ui.label(if rule.enabled {
                             text.color(theme::ACCENT)
@@ -2893,11 +2908,13 @@ fn program_picker(ui: &mut Ui, id: &str, programs: &[(String, PathBuf)], target:
         .show_ui(ui, |ui| {
             for (name, path) in programs {
                 let text = path.display().to_string();
-                if ui
-                    .selectable_label(target.eq_ignore_ascii_case(&text), name.as_str())
-                    .on_hover_text(&text)
-                    .clicked()
-                {
+                let picked = ui
+                    .horizontal(|ui| {
+                        widgets::program_icon(ui, path.as_path());
+                        ui.selectable_label(target.eq_ignore_ascii_case(&text), name.as_str())
+                    })
+                    .inner;
+                if picked.on_hover_text(&text).clicked() {
                     *target = text;
                 }
             }

@@ -144,6 +144,8 @@ pub struct Appearance {
     pub custom_up: [u8; 3],
     /// Rates in bits per second instead of bytes.
     pub bits: bool,
+    /// Each program's own icon beside its name.
+    pub program_icons: bool,
 }
 
 impl Default for Appearance {
@@ -153,6 +155,7 @@ impl Default for Appearance {
             custom_down: [98, 132, 240],
             custom_up: [222, 115, 170],
             bits: false,
+            program_icons: true,
         }
     }
 }

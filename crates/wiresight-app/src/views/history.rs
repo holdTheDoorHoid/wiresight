@@ -556,6 +556,7 @@ impl App {
             card(ui, |ui| {
                 ui.set_min_width(ui.available_width());
                 ui.horizontal(|ui| {
+                    widgets::program_icon(ui, widgets::Program::new(r.exe.as_deref(), &r.program));
                     ui.label(widgets::strong(format!(
                         "{} → {}",
                         r.program,
@@ -710,6 +711,12 @@ impl App {
                                         ))
                                         .color(MUTED),
                                     };
+                                    if col == HistCol::Program {
+                                        widgets::program_icon(
+                                            ui,
+                                            widgets::Program::new(r.exe.as_deref(), &r.program),
+                                        );
+                                    }
                                     if col == HistCol::Remote {
                                         let tip = format!("{} port {}", r.remote, r.port);
                                         ui.add(egui::Label::new(text).selectable(false).truncate())

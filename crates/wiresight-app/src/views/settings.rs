@@ -457,6 +457,10 @@ impl App {
             ui.radio_value(&mut appearance.bits, false, "Bytes per second (MB/s)");
             ui.radio_value(&mut appearance.bits, true, "Bits per second (Mbit/s)");
         });
+        ui.checkbox(&mut appearance.program_icons, "Show program icons")
+            .on_hover_text(
+                "Show each program's own icon beside its name, read from the program file.",
+            );
 
         sub(ui, "Overview cards");
         let overview = &mut self.prefs.overview;

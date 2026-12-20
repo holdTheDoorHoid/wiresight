@@ -420,6 +420,13 @@ impl App {
                                 row.col(|ui| {
                                     let text = cell_text(entry, col, now, new_secs);
                                     match col {
+                                        ConnCol::Program => {
+                                            match entry.process {
+                                                Some(p) => widgets::program_icon(ui, &p.info),
+                                                None => widgets::program_icon(ui, entry.name),
+                                            }
+                                            table::cell(ui, col, text);
+                                        }
                                         ConnCol::Host if !entry.host().is_empty() => {
                                             let tip = socket
                                                 .remote

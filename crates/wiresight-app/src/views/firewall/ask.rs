@@ -86,8 +86,11 @@ pub(super) fn question_card(
                     );
                 });
             });
-            ui.label(widgets::strong(question.name()).size(15.0))
-                .on_hover_text(question.program.display().to_string());
+            ui.horizontal(|ui| {
+                widgets::program_icon_sized(ui, question.program.as_path(), 20.0);
+                ui.label(widgets::strong(question.name()).size(15.0))
+                    .on_hover_text(question.program.display().to_string());
+            });
             ui.label(RichText::new(who).size(12.0).color(who_color));
             ui.add(
                 egui::Label::new(
@@ -407,6 +410,7 @@ impl App {
                     body.rows(42.0, questions.len(), |mut row| {
                         let (q, signature) = &questions[row.index()];
                         row.col(|ui| {
+                            widgets::program_icon(ui, q.program.as_path());
                             ui.vertical(|ui| {
                                 ui.spacing_mut().item_spacing.y = 1.0;
                                 ui.add(

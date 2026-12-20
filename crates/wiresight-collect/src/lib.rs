@@ -11,6 +11,7 @@ pub mod firewall;
 mod hash;
 pub mod history;
 mod hosts;
+pub mod icons;
 mod images;
 pub mod intel;
 pub mod monitors;
