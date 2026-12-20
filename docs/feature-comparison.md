@@ -60,8 +60,8 @@ Status key:
 | --- | --- | --- |
 | First network activity (Free) | Have | |
 | Suspicious hosts (Free) | Have | Threat list match. |
-| Network scanner, new device (Premium) | Have | Also open ports, maker and device type. |
-| Device list change, device on or offline (Premium) | Built | Offline and back-online alerts. |
+| Network scanner, new device (Premium) | Have | Also open ports, maker and device type; the maker list can update itself on a schedule. |
+| Device list change, device on or offline (Premium) | Built | Offline and back-online alerts, and a presence log per device: online strip for 24 h or 7 days, sessions and time online, kept across restarts. |
 | ARP spoofing (Premium) | Have | Router hardware address change. |
 | WiFi evil twin (Premium) | Built | Same network name with weaker security, or your network losing its password. |
 | System file monitor (Premium) | Built | hosts, networks, services, protocol and lmhosts files. |

@@ -434,6 +434,9 @@ impl App {
                 })
                 .flatten();
             crate::views::system::tour_step(ctx, name, &mut self.selected);
+            if view == View::Network {
+                App::tour_network(&mut self.network_page);
+            }
             self.history_page.tab = if name == "connections-map" {
                 crate::views::history::ConnTab::Map
             } else {

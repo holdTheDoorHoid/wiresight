@@ -37,7 +37,7 @@ pub use net::{IpNet, Mac, ScopeError, check_target, is_private_scope, parse_targ
 pub use oui::OuiSource;
 pub use portscan::Tuning;
 pub use services::{PortPreset, parse_ports};
-pub use store::{Device, Event, EventKind, Source};
+pub use store::{Device, Event, EventKind, Session, Source};
 
 /// What runs on its own, on a timer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +131,11 @@ pub struct Config {
     pub notify_new_device: bool,
     pub notify_anomalies: bool,
     pub notify_new_ports: bool,
+    /// Download the IEEE manufacturer registry again when the copy on
+    /// this PC is older than `oui_update_days`. Only acts once the user
+    /// has downloaded the registry themselves.
+    pub oui_auto_update: bool,
+    pub oui_update_days: u32,
 }
 
 impl Default for Config {
@@ -162,6 +167,8 @@ impl Default for Config {
             notify_new_device: true,
             notify_anomalies: true,
             notify_new_ports: true,
+            oui_auto_update: false,
+            oui_update_days: 30,
         }
     }
 }
@@ -199,6 +206,18 @@ impl Config {
     pub fn online_window(&self) -> u64 {
         (u64::from(self.interval_minutes.clamp(1, 24 * 60)) * 60 * 2).max(15 * 60)
     }
+
+    /// Seconds between automatic manufacturer registry downloads.
+    pub fn oui_update_every(&self) -> u64 {
+        u64::from(self.oui_update_days.clamp(1, 365)) * 86_400
+    }
+
+    /// When the registry downloaded at `at` is next due for an automatic
+    /// download, if automatic downloads are on.
+    pub fn oui_next_update(&self, at: u64) -> Option<u64> {
+        self.oui_auto_update
+            .then(|| at.saturating_add(self.oui_update_every()))
+    }
 }
 
 #[cfg(test)]
@@ -226,5 +245,14 @@ mod tests {
         let loaded: Config = serde_json::from_str("{\"auto\":\"Active\"}").expect("json");
         assert_eq!(loaded.auto, AutoMode::Active);
         assert_eq!(loaded.history_days, 90);
+        assert!(!loaded.oui_auto_update);
+        assert_eq!(loaded.oui_update_days, 30);
+        assert_eq!(loaded.oui_next_update(1000), None);
+        let auto = Config {
+            oui_auto_update: true,
+            oui_update_days: 0,
+            ..Config::default()
+        };
+        assert_eq!(auto.oui_next_update(1000), Some(1000 + 86_400));
     }
 }

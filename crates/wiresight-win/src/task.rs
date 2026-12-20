@@ -272,14 +272,15 @@ mod tests {
             .then_some(ComScope);
         // SAFETY: as in `with_root`.
         let service: ITaskService =
-            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }.unwrap();
+            unsafe { CoCreateInstance(&TaskScheduler, None, CLSCTX_INPROC_SERVER) }
+                .expect("task service");
         let empty = VARIANT::default();
         // SAFETY: as in `with_root`.
-        unsafe { service.Connect(&empty, &empty, &empty, &empty) }.unwrap();
+        unsafe { service.Connect(&empty, &empty, &empty, &empty) }.expect("connect");
         // SAFETY: creates an empty definition that is never registered.
-        let definition = unsafe { service.NewTask(0) }.unwrap();
+        let definition = unsafe { service.NewTask(0) }.expect("new task");
         // SAFETY: `xml` is a valid BSTR.
-        unsafe { definition.SetXmlText(&BSTR::from(xml)) }.unwrap();
+        unsafe { definition.SetXmlText(&BSTR::from(xml)) }.expect("task XML parses");
     }
 
     #[test]
