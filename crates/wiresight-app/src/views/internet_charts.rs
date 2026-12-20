@@ -59,23 +59,23 @@ const AXIS_W: f32 = 56.0;
 /// Colours for one line per target; amber and red are left for
 /// thresholds.
 const PALETTE: [Color32; 8] = [
-    theme::ACCENT,
-    theme::DOWN,
+    Color32::from_rgb(110, 195, 255),
     theme::UP,
-    Color32::from_rgb(236, 120, 190),
-    Color32::from_rgb(120, 205, 245),
-    Color32::from_rgb(170, 210, 90),
-    Color32::from_rgb(140, 150, 255),
-    Color32::from_rgb(200, 200, 215),
+    Color32::from_rgb(185, 160, 255),
+    Color32::from_rgb(80, 220, 210),
+    Color32::from_rgb(190, 225, 100),
+    Color32::from_rgb(225, 225, 240),
+    theme::ACCENT,
+    Color32::from_rgb(255, 165, 210),
 ];
 
 /// Web response steps, in order, with their colours.
 const STEPS: [(&str, Color32); 5] = [
-    ("Name lookup", Color32::from_rgb(120, 205, 245)),
-    ("Connect", theme::DOWN),
-    ("Encryption (TLS)", theme::UP),
+    ("Name lookup", Color32::from_rgb(110, 195, 255)),
+    ("Connect", Color32::from_rgb(80, 220, 210)),
+    ("Encryption (TLS)", Color32::from_rgb(185, 160, 255)),
     ("Waiting for the server", theme::ACCENT),
-    ("Download", Color32::from_rgb(236, 120, 190)),
+    ("Download", theme::UP),
 ];
 
 fn level_color(level: Level) -> Color32 {
@@ -338,7 +338,7 @@ fn line_chart(
             }
         };
         band(0.0, b.warn, theme::OK.gamma_multiply(0.10));
-        band(b.warn, b.critical, theme::WARNING.gamma_multiply(0.15));
+        band(b.warn, b.critical, theme::WARNING.gamma_multiply(0.20));
         band(b.critical, max as f32, theme::ALERT.gamma_multiply(0.15));
         for (v, c) in [(b.warn, theme::WARNING), (b.critical, theme::ALERT)] {
             if f64::from(v) < max {
