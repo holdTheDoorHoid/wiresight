@@ -45,6 +45,9 @@ pub struct RuleFile {
     /// The next rule gets this ID.
     pub next_id: u64,
     pub learning: Option<Learning>,
+    /// Firewall control paused since this time: no filters in Windows, rules
+    /// kept. Ends when switched back on.
+    pub paused: Option<u64>,
     /// Firewall profiles by network. For the active profile, `mode` above
     /// is the one in force; its own copy is brought up to date on
     /// switching away.
@@ -60,6 +63,7 @@ impl Default for RuleFile {
             rules: Vec::new(),
             next_id: 1,
             learning: None,
+            paused: None,
             profiles: Profiles::default(),
         }
     }

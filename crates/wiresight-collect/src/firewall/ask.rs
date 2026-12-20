@@ -241,10 +241,11 @@ pub fn asks(inputs: &Inputs, attempt: &Attempt) -> bool {
 /// Whether anything can lead to a question: the mode is Ask or a program
 /// is set to ask.
 pub fn may_ask(inputs: &Inputs) -> bool {
-    inputs.mode == plan::Mode::Ask
-        || inputs.rules.iter().any(|r| {
-            inputs.in_force(r) && r.origin == Origin::ProgramSetting(ProgramSetting::DefaultAsk)
-        })
+    !inputs.paused
+        && (inputs.mode == plan::Mode::Ask
+            || inputs.rules.iter().any(|r| {
+                inputs.in_force(r) && r.origin == Origin::ProgramSetting(ProgramSetting::DefaultAsk)
+            }))
 }
 
 /// Programs never asked about: the Windows service host (shared by many

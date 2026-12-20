@@ -1606,7 +1606,13 @@ impl App {
         let file = &page.file;
         let status = &page.status;
         let now = App::wall_clock();
-        let (mode, mode_detail, mode_color) = if file.block_all.is_some() {
+        let (mode, mode_detail, mode_color) = if file.paused.is_some() {
+            (
+                "Paused",
+                "No Wiresight filters in Windows".to_owned(),
+                theme::WARNING,
+            )
+        } else if file.block_all.is_some() {
             ("Block all", "Everything is cut off".to_owned(), BLOCK)
         } else if file.mode == Mode::Lockdown {
             (
@@ -1712,6 +1718,8 @@ impl App {
         let mut choose = None;
         let mut toggle_block_all = None;
         let mut emergency = false;
+        let paused = self.firewall_page.file.paused.is_some();
+        let mut toggle_pause = None;
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1727,8 +1735,39 @@ impl App {
                     {
                         emergency = true;
                     }
+                    let (label, tip) = if paused {
+                        (
+                            RichText::new("Resume firewall").color(ALLOW),
+                            "Put Wiresight's filters back in Windows, as your rules and mode \
+                             say.",
+                        )
+                    } else {
+                        (
+                            RichText::new("Pause firewall"),
+                            "Take every Wiresight filter out of Windows for now and keep the \
+                             rules, the mode and every setting. Resume brings them back.",
+                        )
+                    };
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        toggle_pause = Some(!paused);
+                    }
                 });
             });
+            if paused {
+                ui.add_space(4.0);
+                notice(ui, theme::WARNING, |ui| {
+                    ui.label(widgets::strong("The firewall is paused"));
+                    wrap(
+                        ui,
+                        widgets::small(
+                            "Wiresight's filters are out of Windows: nothing is blocked by \
+                             Wiresight, nobody is asked, and threat lists do not block. Your \
+                             rules and settings are kept. Windows Defender Firewall still \
+                             works as usual.",
+                        ),
+                    );
+                });
+            }
             ui.add_space(6.0);
             ui.columns(4, |columns| {
                 let tile =
@@ -1834,6 +1873,17 @@ impl App {
         }
         if emergency {
             self.firewall_page.confirm = Some(Confirm::Emergency);
+        }
+        if let Some(on) = toggle_pause {
+            if let Some(fw) = self.firewall_handle() {
+                fw.set_paused(on);
+            }
+            self.firewall_page.loaded = None;
+            self.notify(if on {
+                "Firewall paused: Wiresight's filters are out of Windows"
+            } else {
+                "Firewall resumed"
+            });
         }
         if let Some(on) = toggle_block_all {
             if let Some(fw) = self.firewall_handle() {
@@ -3055,6 +3105,7 @@ mod tests {
             malware_ports: false,
             profile: None,
             expanded: None,
+            paused: false,
         };
         let attempt = |ip: &str| Attempt {
             program: Some(program.as_path()),

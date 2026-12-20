@@ -238,6 +238,8 @@ pub struct Inputs<'a> {
     /// Countries, host names and the like, turned into address ranges.
     /// Rules about a remote that is not here are not in force.
     pub expanded: Option<&'a Expansions>,
+    /// Firewall control is paused: no filters at all.
+    pub paused: bool,
 }
 
 impl<'a> Inputs<'a> {
@@ -282,6 +284,7 @@ impl<'a> Inputs<'a> {
             malware_ports: false,
             profile: None,
             expanded: None,
+            paused: false,
         }
     }
 }
@@ -684,6 +687,10 @@ fn bare(
 /// Every filter Windows should have for these inputs. Empty when nothing
 /// is blocked, so a Wiresight that blocks nothing leaves nothing behind.
 pub fn plan(inputs: &Inputs) -> Vec<Planned> {
+    if inputs.paused {
+        // Paused: every Wiresight filter comes out of Windows; the rules stay.
+        return Vec::new();
+    }
     let mut out = Vec::new();
     let mut rules: Vec<&Rule> = inputs.rules.iter().filter(|r| inputs.in_force(r)).collect();
     rules.sort_by(|a, b| precedence(a, b));
@@ -783,6 +790,9 @@ pub fn plan(inputs: &Inputs) -> Vec<Planned> {
 /// arbitrates the planned filters: the highest-weight match decides. For
 /// the interface ("which rule decides?") and for tests.
 pub fn decide(inputs: &Inputs, attempt: &Attempt, loopback: bool) -> (Action, Option<Cause>) {
+    if inputs.paused {
+        return (Action::Allow, None);
+    }
     let this_pc = loopback || attempt.remote.is_some_and(|ip| Remote::ThisPc.contains(ip));
     if this_pc {
         // Only rules about this PC itself outweigh the loopback exception;
@@ -881,6 +891,7 @@ mod tests {
             malware_ports: false,
             profile: None,
             expanded: None,
+            paused: false,
         }
     }
 
@@ -990,6 +1001,47 @@ mod tests {
             .collect();
         assert_eq!(internet.len(), 2);
         assert!(internet.iter().all(|p| p.spec.conditions.len() > 3));
+    }
+
+    #[test]
+    fn pausing_removes_every_filter_and_keeps_the_rules() {
+        let builtins = Builtins::default();
+        let dir = windows();
+        let chrome = chrome();
+        let rules = [Rule {
+            id: 1,
+            program: Some(chrome.clone()),
+            ..Rule::default()
+        }];
+        let threats = RangeSet::never_listed();
+        let running = Inputs {
+            block_all: true,
+            threats: Some(&threats),
+            malware_ports: true,
+            ..inputs(&rules, Mode::Lockdown, &builtins, &dir)
+        };
+        assert!(!plan(&running).is_empty());
+        let paused = Inputs {
+            paused: true,
+            ..running.clone()
+        };
+        assert!(plan(&paused).is_empty());
+        assert_eq!(
+            decide(&paused, &attempt(&chrome, "8.8.8.8", 443, 6), false),
+            (Action::Allow, None)
+        );
+        assert!(!crate::firewall::ask::may_ask(&Inputs {
+            mode: Mode::Ask,
+            ..paused.clone()
+        }));
+        // Resuming brings the same filters back.
+        assert_eq!(
+            plan(&running),
+            plan(&Inputs {
+                paused: false,
+                ..paused
+            })
+        );
     }
 
     #[test]

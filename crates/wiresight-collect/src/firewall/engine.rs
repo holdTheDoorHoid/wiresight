@@ -240,6 +240,7 @@ impl Shared {
             malware_ports: config.block_malware_ports,
             profile: Some(file.profiles.active),
             expanded: expansions.as_deref(),
+            paused: file.paused.is_some(),
         })
     }
 
@@ -674,6 +675,14 @@ impl Firewall {
         *lock(&self.shared.threats) = threats;
         self.shared.revision.fetch_add(1, Ordering::Relaxed);
         self.send(Msg::Threats);
+    }
+
+    /// Pause firewall control (every Wiresight filter comes out of Windows,
+    /// the rules stay) or resume it (the filters go back).
+    pub fn set_paused(&self, on: bool) {
+        self.update(|file| {
+            file.paused = on.then(unix_now);
+        });
     }
 
     /// Turn "Block all" on or off.
