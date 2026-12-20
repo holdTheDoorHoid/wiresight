@@ -833,7 +833,7 @@ fn row_label(t: &quality::dashboard::TargetSeries) -> String {
 }
 
 impl App {
-    /// The dashboard tab of the Internet page.
+    /// The charts of the Internet page's Dashboard tab.
     pub(super) fn internet_dashboard(&mut self, ui: &mut Ui, report: &quality::analysis::Report) {
         let q = &self.prefs.quality;
         let th = &q.thresholds;

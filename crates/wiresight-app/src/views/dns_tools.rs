@@ -522,7 +522,7 @@ impl App {
             });
     }
 
-    /// The DNS check tab.
+    /// The DNS check part of the DNS tab.
     pub(crate) fn internet_dns_check(&mut self, ui: &mut Ui) {
         let state = self.internet_page.tools.check.state();
         if state.running {
@@ -805,7 +805,7 @@ impl App {
         }
     }
 
-    /// The DNS providers tab.
+    /// The provider comparison part of the DNS tab.
     pub(crate) fn internet_providers(&mut self, ui: &mut Ui) {
         let state = self.internet_page.tools.providers.state();
         if state.running {
