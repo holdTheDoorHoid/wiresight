@@ -217,6 +217,80 @@ pub struct MdnsFacts {
     pub instances: BTreeSet<String>,
     /// Interesting TXT values: model, manufacturer and the like.
     pub txt: BTreeMap<String, String>,
+    /// TXT values kept per service type (`_airplay._tcp` and so on), so
+    /// that keys meaning different things to different services stay
+    /// apart. The instance name the record belongs to is kept under
+    /// [`INSTANCE_KEY`].
+    pub service_txt: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// Key under which [`MdnsFacts::service_txt`] keeps the instance name of
+/// the TXT record. Never a key a device can send: those are filtered
+/// through [`SERVICE_TXT_KEYS`].
+pub const INSTANCE_KEY: &str = "@name";
+
+/// TXT keys kept per service. Meanings, from the public service
+/// descriptions (RFC 6763 and the services' own published notes):
+/// `model`, `osxvers` (`_device-info`); `am`, `model`, `features`,
+/// `srcvers`, `fv`, `osvers`, `deviceid`, `vs` (AirPlay and RAOP);
+/// `md`, `fn` (Google Cast; `md` is also the HomeKit model); `ty`,
+/// `product`, `note`, `usb_mfg`, `usb_mdl` (IPP printers); `ci`, `id`
+/// (HomeKit category and accessory id); `cpath`, `version` (Spotify
+/// Connect). The rest name makers, models and firmware.
+pub const SERVICE_TXT_KEYS: &[&str] = &[
+    "model",
+    "osxvers",
+    "am",
+    "features",
+    "ft",
+    "srcvers",
+    "fv",
+    "osvers",
+    "ov",
+    "deviceid",
+    "vs",
+    "md",
+    "fn",
+    "ty",
+    "product",
+    "note",
+    "usb_mfg",
+    "usb_mdl",
+    "mfg",
+    "mdl",
+    "ci",
+    "id",
+    "cpath",
+    "version",
+    "manufacturer",
+    "vendor",
+    "firmware",
+    "fw",
+    "fwversion",
+    "sw",
+    "serial",
+    "sn",
+];
+
+/// Most service types, keys per service and characters per value kept.
+const MAX_TXT_SERVICES: usize = 16;
+const MAX_TXT_KEYS: usize = 24;
+const MAX_TXT_VALUE: usize = 100;
+
+/// The service type and instance of a name such as
+/// `Living Room._airplay._tcp.local`: `("_airplay._tcp", "Living Room")`.
+pub fn split_instance(name: &str) -> Option<(String, String)> {
+    let rest = name.strip_suffix(".local")?;
+    for proto in ["._tcp", "._udp"] {
+        if let Some(before) = rest.strip_suffix(proto) {
+            let (instance, service) = before.rsplit_once('.')?;
+            if !service.starts_with('_') || instance.is_empty() {
+                return None;
+            }
+            return Some((format!("{service}{proto}"), instance.to_owned()));
+        }
+    }
+    None
 }
 
 /// TXT keys worth keeping: they name the model or maker.
@@ -283,6 +357,29 @@ pub fn facts_from(records: &[Record], from: IpAddr, facts: &mut MdnsFacts) {
                 }
             }
             RData::Txt(strings) => {
+                if let Some((service, instance)) = split_instance(&record.name)
+                    && (facts.service_txt.contains_key(&service)
+                        || facts.service_txt.len() < MAX_TXT_SERVICES)
+                {
+                    let kept = facts.service_txt.entry(service).or_default();
+                    kept.insert(
+                        INSTANCE_KEY.to_owned(),
+                        instance.chars().take(MAX_TXT_VALUE).collect(),
+                    );
+                    for item in strings {
+                        let Some((key, value)) = item.split_once('=') else {
+                            continue;
+                        };
+                        let key = key.trim().to_ascii_lowercase();
+                        let value = value.trim();
+                        if SERVICE_TXT_KEYS.contains(&key.as_str())
+                            && !value.is_empty()
+                            && (kept.contains_key(&key) || kept.len() < MAX_TXT_KEYS)
+                        {
+                            kept.insert(key, value.chars().take(MAX_TXT_VALUE).collect());
+                        }
+                    }
+                }
                 for item in strings {
                     if let Some((key, value)) = item.split_once('=') {
                         let key = key.to_ascii_lowercase();
@@ -340,11 +437,14 @@ pub(crate) fn browse(
     }
 
     let mut asked: BTreeSet<String> = BTreeSet::new();
+    // Instances whose TXT records (and device-info) were asked for.
+    let mut described: BTreeSet<String> = BTreeSet::new();
     let deadline = Instant::now() + listen;
     let mut buf = vec![0u8; 9000];
     let mut packets = 0;
     while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) && packets < 2000 {
         let mut fresh: Vec<String> = Vec::new();
+        let mut details: Vec<String> = Vec::new();
         for socket in &sockets {
             let Ok((n, from)) = socket.recv_from(&mut buf) else {
                 continue;
@@ -368,6 +468,27 @@ pub(crate) fn browse(
                 {
                     fresh.push(kind.clone());
                 }
+                // Ask each instance for its TXT record and its device-info
+                // record (model), which not every device sends unasked.
+                if let RData::Ptr(instance) = &record.data
+                    && let Some((_, label)) = split_instance(instance)
+                    && described.len() < 128
+                    && described.insert(instance.clone())
+                {
+                    details.push(instance.clone());
+                    let info = format!("{label}._device-info._tcp.local");
+                    if described.insert(info.clone()) {
+                        details.push(info);
+                    }
+                }
+            }
+        }
+        for chunk in details.chunks(8) {
+            let questions: Vec<(&str, u16)> =
+                chunk.iter().map(|n| (n.as_str(), TYPE_TXT)).collect();
+            let packet = build_query(0x5756, &questions);
+            for socket in &sockets {
+                let _ = socket.send_to(&packet, target);
             }
         }
         // Ask for the instances of each newly seen service type.
@@ -492,6 +613,84 @@ mod tests {
             bad[i] ^= 0xFF;
             let _ = parse_response(&bad);
         }
+    }
+
+    /// TXT records as a Mac sends them: device-info with its model, and
+    /// AirPlay with features, version and device id.
+    fn mac_txt_response() -> Vec<u8> {
+        let mut p = vec![0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0];
+        p.extend_from_slice(b"\x0eJane's MacBook\x0c_device-info\x04_tcp\x05local\x00");
+        p.extend_from_slice(&[0x00, 0x10, 0x80, 0x01, 0, 0, 0x11, 0x94]);
+        let txt = b"\x14model=MacBookPro18,3\x0aosxvers=23\x07bogus=1";
+        p.extend_from_slice(&(txt.len() as u16).to_be_bytes());
+        p.extend_from_slice(txt);
+        p.extend_from_slice(b"\x0eJane's MacBook\x08_airplay\x04_tcp\x05local\x00");
+        p.extend_from_slice(&[0x00, 0x10, 0x80, 0x01, 0, 0, 0x11, 0x94]);
+        let mut txt = Vec::new();
+        for item in [
+            &b"features=0x5A7FFFF7,0x1E"[..],
+            b"srcvers=770.8.1",
+            b"deviceid=AA:BB:CC:DD:EE:FF",
+            b"model=MacBookPro18,3",
+            b"pk=0123456789abcdef",
+        ] {
+            txt.push(item.len() as u8);
+            txt.extend_from_slice(item);
+        }
+        p.extend_from_slice(&(txt.len() as u16).to_be_bytes());
+        p.extend_from_slice(&txt);
+        p
+    }
+
+    #[test]
+    fn keeps_txt_per_service() {
+        let records = parse_response(&mac_txt_response()).expect("parse");
+        let mut facts = MdnsFacts::default();
+        facts_from(&records, "192.168.1.30".parse().expect("ip"), &mut facts);
+        let info = facts.service_txt.get("_device-info._tcp").expect("info");
+        assert_eq!(
+            info.get("model").map(String::as_str),
+            Some("MacBookPro18,3")
+        );
+        assert_eq!(info.get("osxvers").map(String::as_str), Some("23"));
+        assert_eq!(
+            info.get(INSTANCE_KEY).map(String::as_str),
+            Some("Jane's MacBook")
+        );
+        assert!(!info.contains_key("bogus"));
+        let airplay = facts.service_txt.get("_airplay._tcp").expect("airplay");
+        assert_eq!(
+            airplay.get("features").map(String::as_str),
+            Some("0x5A7FFFF7,0x1E")
+        );
+        assert_eq!(
+            airplay.get("deviceid").map(String::as_str),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+        assert!(!airplay.contains_key("pk"), "only known keys are kept");
+        assert_eq!(
+            split_instance("Living Room._airplay._tcp.local"),
+            Some(("_airplay._tcp".into(), "Living Room".into()))
+        );
+        assert_eq!(split_instance("_airplay._tcp.local"), None);
+        assert_eq!(split_instance("host.local"), None);
+
+        // Hostile: many services and keys are capped.
+        let mut facts = MdnsFacts::default();
+        for i in 0..100 {
+            let record = Record {
+                name: format!("x._s{i}._tcp.local"),
+                rtype: TYPE_TXT,
+                data: RData::Txt(
+                    (0..100)
+                        .map(|k| format!("{}={k}", SERVICE_TXT_KEYS[k % SERVICE_TXT_KEYS.len()]))
+                        .collect(),
+                ),
+            };
+            facts_from(&[record], "192.168.1.30".parse().expect("ip"), &mut facts);
+        }
+        assert!(facts.service_txt.len() <= MAX_TXT_SERVICES);
+        assert!(facts.service_txt.values().all(|v| v.len() <= MAX_TXT_KEYS));
     }
 
     #[test]

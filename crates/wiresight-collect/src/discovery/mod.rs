@@ -11,10 +11,13 @@
 //! devices, a router whose hardware address changed, ARP conflicts, newly
 //! opened ports) are [`Event`]s, read with [`Discovery::events_since`].
 
+pub mod announce;
 pub mod audit;
 pub mod banner;
 pub mod classify;
 mod engine;
+pub mod identity;
+pub mod lookup;
 pub mod mdns;
 pub mod net;
 pub mod netbios;
@@ -136,6 +139,8 @@ pub struct Config {
     /// has downloaded the registry themselves.
     pub oui_auto_update: bool,
     pub oui_update_days: u32,
+    /// Device names, what devices announce, and private addresses.
+    pub identity: identity::IdentityConfig,
 }
 
 impl Default for Config {
@@ -169,6 +174,7 @@ impl Default for Config {
             notify_new_ports: true,
             oui_auto_update: false,
             oui_update_days: 30,
+            identity: identity::IdentityConfig::default(),
         }
     }
 }
@@ -248,6 +254,7 @@ mod tests {
         assert!(!loaded.oui_auto_update);
         assert_eq!(loaded.oui_update_days, 30);
         assert_eq!(loaded.oui_next_update(1000), None);
+        assert_eq!(loaded.identity, identity::IdentityConfig::default());
         let auto = Config {
             oui_auto_update: true,
             oui_update_days: 0,

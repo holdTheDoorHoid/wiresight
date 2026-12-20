@@ -13,11 +13,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use super::classify::{Guess, classify};
 use super::net::{IpNet, Mac, check_target, is_private_scope};
 use super::oui::{self, OuiDb, OuiSource};
-use super::pool::{JobProgress, Pacer, for_each};
+use super::pool::{JobProgress, Pacer};
 use super::services::PortPreset;
 use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
-use super::{AutoMode, Config, mdns, netbios, portscan, ssdp};
+use super::{AutoMode, Config, identity, lookup, mdns, netbios, portscan, ssdp};
 
 /// A network this PC is attached to, through one adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +151,8 @@ pub struct DeviceView {
     pub vendor: Option<String>,
     pub guess: Guess,
     pub online: bool,
+    /// The name to show, by the order chosen in Settings.
+    pub name: Option<String>,
 }
 
 impl DeviceView {
@@ -231,6 +233,10 @@ enum Command {
     },
     Rename(String, Option<String>),
     Forget(String),
+    /// Fold the second device into the first.
+    Merge(String, String),
+    /// Split the device merged in under the second key out of the first.
+    Unmerge(String, String),
     ClearHistory,
     ReloadOui,
 }
@@ -428,6 +434,18 @@ impl Discovery {
         self.send(Command::Forget(key.to_owned()));
     }
 
+    /// Treat `other` as the same device as `keep`: its history and names
+    /// join `keep`.
+    pub fn merge_devices(&self, keep: &str, other: &str) {
+        self.send(Command::Merge(keep.to_owned(), other.to_owned()));
+    }
+
+    /// Undo a merge: split the device once known as `merged_key` back out
+    /// of `key`. They are not merged automatically again.
+    pub fn unmerge_device(&self, key: &str, merged_key: &str) {
+        self.send(Command::Unmerge(key.to_owned(), merged_key.to_owned()));
+    }
+
     /// Delete all devices and events, in memory and on disk.
     pub fn clear_history(&self) {
         self.send(Command::ClearHistory);
@@ -562,6 +580,7 @@ impl Worker {
         let now = now();
         let window = self.config.online_window();
         let own: Vec<Mac> = self.networks.iter().filter_map(|n| n.mac).collect();
+        let order = self.config.identity.order();
         let devices = self
             .store
             .devices
@@ -574,6 +593,7 @@ impl Worker {
                 }
                 DeviceView {
                     guess: classify(&device, vendor.as_deref()),
+                    name: identity::best_name(&device, &order).map(|(_, n)| n.to_owned()),
                     online: device.this_pc || device.online(now, window),
                     vendor,
                     device,
@@ -698,6 +718,17 @@ impl Worker {
                 self.save();
                 self.publish();
             }
+            Command::Merge(keep, other) => {
+                self.store
+                    .merge(&keep, &other, now(), false, "You merged them".into());
+                self.save();
+                self.publish();
+            }
+            Command::Unmerge(key, merged) => {
+                self.store.unmerge(&key, &merged);
+                self.save();
+                self.publish();
+            }
             Command::ClearHistory => {
                 self.store = Store::default();
                 self.store.set_gap(self.config.online_window());
@@ -748,6 +779,7 @@ impl Worker {
                 .flat_map(|n| n.gateways.iter().copied())
                 .collect(),
             own_macs: included.iter().filter_map(|n| n.mac).collect(),
+            merge: self.config.identity.merge_rule(),
             ..Default::default()
         };
         // This PC itself.
@@ -894,21 +926,44 @@ impl Worker {
             })
             .take(1024)
             .collect();
-        // Reverse DNS only when the network's DNS server is itself local,
-        // so the names of local devices never go to an outside resolver.
-        let local_dns = included.iter().any(|n| {
-            !n.dns_servers.is_empty() && n.dns_servers.iter().all(|s| is_private_scope(*s))
-        });
+        // Reverse DNS goes straight to the network's own DNS server, and
+        // only when that server is on a network this PC is attached to, so
+        // the addresses of local devices never go to an outside resolver.
+        let dns_server = included
+            .iter()
+            .flat_map(|n| n.dns_servers.iter())
+            .find_map(|s| match s {
+                IpAddr::V4(v4) if check_target(*s, attached).is_ok() => Some(*v4),
+                _ => None,
+            });
         let config = &self.config;
         let tuning = config.tuning();
         let mut mdns_out = HashMap::new();
         let mut ssdp_out = HashMap::new();
         let mut netbios_out = HashMap::new();
-        let dns_out: Mutex<HashMap<IpAddr, String>> = Mutex::new(HashMap::new());
+        let mut dns_out = HashMap::new();
+        let mut llmnr_out = HashMap::new();
+        let mut unicast_out = HashMap::new();
+        let ask = |via: lookup::Via| {
+            let pacer = Pacer::new(tuning.rate.min(200));
+            lookup::reverse_lookup(
+                &hosts_v4,
+                via,
+                attached,
+                &pacer,
+                Duration::from_millis(1500),
+                cancel,
+            )
+        };
         std::thread::scope(|scope| {
             let mdns = config.mdns.then(|| {
                 scope.spawn(|| {
-                    mdns::browse(&locals, attached, &hosts_v4, Duration::from_secs(3), cancel)
+                    let reverse: &[Ipv4Addr] = if config.identity.mdns_reverse {
+                        &hosts_v4
+                    } else {
+                        &[]
+                    };
+                    mdns::browse(&locals, attached, reverse, Duration::from_secs(3), cancel)
                 })
             });
             let ssdp = config.ssdp.then(|| {
@@ -928,15 +983,23 @@ impl Worker {
                     netbios::query(&hosts_v4, &pacer, Duration::from_millis(1500), cancel)
                 })
             });
-            if config.reverse_dns && local_dns {
-                let some: Vec<IpAddr> = found.iter().copied().take(512).collect();
-                for_each(&some, 8, cancel, |&ip| {
-                    if let Some(name) = wiresight_win::reverse_lookup(ip) {
-                        let name: String =
-                            name.chars().filter(|c| !c.is_control()).take(120).collect();
-                        lock(&dns_out).insert(ip, name);
-                    }
-                });
+            let dns = dns_server
+                .filter(|_| config.reverse_dns)
+                .map(|server| scope.spawn(move || ask(lookup::Via::Dns(server))));
+            let llmnr = config
+                .identity
+                .llmnr
+                .then(|| scope.spawn(|| ask(lookup::Via::Llmnr)));
+            let unicast = (config.mdns && config.identity.mdns_reverse)
+                .then(|| scope.spawn(|| ask(lookup::Via::Mdns)));
+            if let Some(h) = dns {
+                dns_out = h.join().unwrap_or_default();
+            }
+            if let Some(h) = llmnr {
+                llmnr_out = h.join().unwrap_or_default();
+            }
+            if let Some(h) = unicast {
+                unicast_out = h.join().unwrap_or_default();
             }
             if let Some(h) = mdns {
                 mdns_out = h.join().unwrap_or_default();
@@ -949,11 +1012,26 @@ impl Worker {
             }
         });
         let mut names: HashMap<IpAddr, NameFacts> = HashMap::new();
-        for (ip, name) in dns_out.into_inner().unwrap_or_else(|e| e.into_inner()) {
-            names.entry(ip).or_default().dns = Some(name);
+        for (ip, name) in dns_out {
+            names.entry(IpAddr::V4(ip)).or_default().dns = Some(name);
+        }
+        for (ip, name) in llmnr_out {
+            names.entry(IpAddr::V4(ip)).or_default().llmnr = Some(name);
         }
         for (ip, facts) in mdns_out {
             names.entry(ip).or_default().mdns = Some(facts);
+        }
+        // Names from direct mDNS questions fill in what the multicast
+        // round missed.
+        for (ip, name) in unicast_out {
+            let facts = names
+                .entry(IpAddr::V4(ip))
+                .or_default()
+                .mdns
+                .get_or_insert_with(Default::default);
+            if facts.hostname.is_none() {
+                facts.hostname = Some(name);
+            }
         }
         for (ip, facts) in ssdp_out {
             names.entry(ip).or_default().ssdp = Some(facts);

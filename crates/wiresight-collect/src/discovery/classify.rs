@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::announce;
 use super::store::Device;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -354,6 +355,80 @@ fn service_clues(device: &Device, s: &mut Scores) {
     }
 }
 
+/// Clues from what the device announced about itself in detail: model
+/// codes, HomeKit categories, AirPlay abilities, printer and Cast models,
+/// NetBIOS roles.
+fn announced_clues(device: &Device, s: &mut Scores) {
+    let txt = |service: &str, key: &str| device.ident.txt_value(service, key);
+    if let Some(code) = announce::apple_code(device)
+        && let Some((name, kind)) = announce::apple_model(code)
+    {
+        s.add(kind, 7, format!("Reports its model: {name} ({code})"));
+    }
+    if let Some(model) = txt("_googlecast._tcp", "md") {
+        s.add(
+            announce::cast_kind(model),
+            5,
+            format!("A Google Cast device reporting model \"{model}\""),
+        );
+    }
+    if let Some(ci) = txt("_hap._tcp", "ci").and_then(|c| c.trim().parse::<u32>().ok())
+        && let Some((category, kind)) = announce::homekit_category(ci)
+    {
+        s.add(
+            kind,
+            5,
+            format!("A HomeKit accessory of the category \"{category}\""),
+        );
+    }
+    for service in ["_ipp._tcp", "_ipps._tcp", "_printer._tcp"] {
+        if let Some(model) = txt(service, "ty").or_else(|| txt(service, "product")) {
+            s.add(
+                DeviceKind::Printer,
+                4,
+                format!("Its printing service names the model \"{model}\""),
+            );
+            break;
+        }
+    }
+    for service in ["_airplay._tcp", "_raop._tcp"] {
+        if let Some(features) = txt(service, "features")
+            .or_else(|| txt(service, "ft"))
+            .and_then(announce::airplay_features)
+        {
+            if features.video && features.screen {
+                s.add(
+                    DeviceKind::Tv,
+                    2,
+                    "Accepts AirPlay video and screen mirroring",
+                );
+            } else if features.audio && !features.video {
+                s.add(DeviceKind::Speaker, 2, "Accepts AirPlay audio only");
+            }
+            break;
+        }
+    }
+    if device
+        .ident
+        .netbios_names
+        .iter()
+        .any(|n| n.group && n.suffix == 0x1C)
+    {
+        s.add(
+            DeviceKind::WindowsPc,
+            3,
+            "Registers as a Windows domain controller (NetBIOS)",
+        );
+    }
+    if device.ident.llmnr_name.is_some() {
+        s.add(
+            DeviceKind::WindowsPc,
+            1,
+            "Answers Windows link-local name queries (LLMNR)",
+        );
+    }
+}
+
 fn upnp_clues(device: &Device, s: &mut Scores) {
     if let Some(upnp) = &device.upnp {
         match upnp.kind().unwrap_or("") {
@@ -637,6 +712,7 @@ pub fn classify(device: &Device, vendor: Option<&str>) -> Guess {
         );
     }
     service_clues(device, &mut s);
+    announced_clues(device, &mut s);
     upnp_clues(device, &mut s);
     port_clues(device, &mut s);
     name_clues(device, &mut s);
@@ -804,5 +880,43 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(classify(&me, None).kind, DeviceKind::ThisPc);
+    }
+
+    #[test]
+    fn guesses_from_announcements() {
+        let with = |service: &str, key: &str, value: &str| {
+            let mut d = Device::default();
+            d.ident
+                .txt
+                .entry(service.into())
+                .or_default()
+                .insert(key.into(), value.into());
+            d
+        };
+        // A private address alone says "phone"; the model says HomePod.
+        let mut homepod = with("_airplay._tcp", "model", "AudioAccessory5,1");
+        homepod.mac = Some("da:00:00:00:00:01".parse().expect("mac"));
+        let guess = classify(&homepod, None);
+        assert_eq!(guess.kind, DeviceKind::Speaker);
+        assert_eq!(guess.confidence, Confidence::Sure);
+        assert!(guess.reasons.iter().any(|r| r.contains("HomePod mini")));
+
+        let cast = with("_googlecast._tcp", "md", "Google Nest Mini");
+        assert_eq!(classify(&cast, None).kind, DeviceKind::Speaker);
+        let plug = with("_hap._tcp", "ci", "7");
+        assert_eq!(classify(&plug, None).kind, DeviceKind::SmartHome);
+        let camera = with("_hap._tcp", "ci", "17");
+        assert_eq!(classify(&camera, None).kind, DeviceKind::Camera);
+        let printer = with("_ipps._tcp", "ty", "Brother HL-L2350DW");
+        assert_eq!(classify(&printer, None).kind, DeviceKind::Printer);
+        let mut dc = Device::default();
+        dc.ident
+            .netbios_names
+            .push(crate::discovery::netbios::NbName {
+                name: "CORP".into(),
+                suffix: 0x1C,
+                group: true,
+            });
+        assert_eq!(classify(&dc, None).kind, DeviceKind::WindowsPc);
     }
 }

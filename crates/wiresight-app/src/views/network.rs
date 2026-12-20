@@ -1,6 +1,8 @@
 //! Network: devices on the local network, and an audit of open ports on this
 //! PC and on those devices.
 
+mod identity;
+
 use std::cmp::Ordering;
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -287,8 +289,8 @@ fn kind_text(view: &DeviceView) -> RichText {
 }
 
 fn device_name(view: &DeviceView) -> String {
-    match view.device.name() {
-        Some(name) => name.to_owned(),
+    match &view.name {
+        Some(name) => name.clone(),
         None if view.device.this_pc => "This PC".into(),
         None => String::new(),
     }
@@ -1117,34 +1119,16 @@ impl App {
                             }
                             _ => {}
                         }
-                        if let Some(name) = &d.label {
-                            line(ui, "Your name", RichText::new(name.as_str()));
+                        // Names are listed under "Names" below.
+                        if let Some(group) = &d.workgroup {
+                            line(ui, "Workgroup", RichText::new(group.as_str()));
                         }
-                        if let Some(name) = &d.dns_name {
-                            line(ui, "DNS name", RichText::new(name.as_str()));
+                        if let Some(model) = discovery::announce::product(d) {
+                            line(ui, "Model", RichText::new(model));
                         }
-                        if let Some(name) = &d.mdns_name {
-                            line(ui, "Bonjour name", RichText::new(format!("{name}.local")));
-                        }
-                        if let Some(name) = &d.netbios_name {
-                            let group = d
-                                .workgroup
-                                .as_deref()
-                                .map_or(String::new(), |g| format!(" (workgroup {g})"));
-                            line(ui, "Windows name", RichText::new(format!("{name}{group}")));
-                        }
-                        if let Some(upnp) = &d.upnp {
-                            if let Some(name) = &upnp.friendly_name {
-                                line(ui, "UPnP name", RichText::new(name.as_str()));
-                            }
-                            if let Some(model) = upnp.model() {
-                                line(ui, "Model", RichText::new(model));
-                            }
-                            if let Some(server) = &upnp.server {
-                                line(ui, "Software", widgets::muted(server.as_str()));
-                            }
-                        }
-                        for (key, value) in d.mdns_txt.iter().take(4) {
+                        // Details saved before "What it announces" existed.
+                        let older = if d.ident.txt.is_empty() { 4 } else { 0 };
+                        for (key, value) in d.mdns_txt.iter().take(older) {
                             let label = match key.as_str() {
                                 "md" | "model" | "mdl" | "usb_mdl" | "ty" => "Model",
                                 "manufacturer" | "usb_mfg" | "vendor" => "Maker (reported)",
@@ -1167,6 +1151,8 @@ impl App {
                         }
                     });
                 ui.add_space(10.0);
+
+                self.identity_detail(ui, view, entry);
 
                 widgets::caption(ui, "What it is");
                 ui.label(entry.guess.describe());
@@ -1896,6 +1882,7 @@ impl App {
             "Only used when the DNS server is itself on your local network (usually the \
                  router), so device addresses are never sent to an outside DNS service.",
         );
+        identity::identity_settings(ui, &mut config.identity);
 
         sub(ui, "Scan intensity");
         for intensity in Intensity::ALL {

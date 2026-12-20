@@ -7,6 +7,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+
 use super::net::Mac;
 use super::pool::Pacer;
 
@@ -33,11 +35,45 @@ pub fn build_query(id: u16) -> Vec<u8> {
 }
 
 /// One name a node registered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NbName {
     pub name: String,
     pub suffix: u8,
     pub group: bool,
+}
+
+impl NbName {
+    /// What the name says the node does, in plain words. Written from the
+    /// public list of NetBIOS suffixes in Microsoft's documentation of
+    /// NetBIOS names; only the common ones.
+    pub fn role(&self) -> &'static str {
+        match (self.suffix, self.group) {
+            (0x00, false) => "Computer name",
+            (0x00, true) => "Workgroup or domain",
+            (0x03, _) => "Messenger service",
+            (0x06, _) => "Remote access server",
+            (0x1B, _) => "Domain master browser",
+            (0x1C, true) => "Domain controller",
+            (0x1D, _) => "Master browser",
+            (0x1E, true) => "Takes part in browser elections",
+            (0x1F, _) => "NetDDE service",
+            (0x20, _) => "File and printer sharing",
+            (0x21, _) => "Remote access client",
+            // `__MSBROWSE__<01>`, registered by the master browser.
+            (0x01, _) => "Master browser",
+            (0x22, _) | (0x23, _) | (0x24, _) => "Microsoft Exchange",
+            (0x30, _) | (0x31, _) => "Modem sharing",
+            (0x43, _) | (0x44, _) | (0x45, _) => "Systems Management Server",
+            (0x6A, _) | (0x87, _) => "Microsoft Exchange",
+            (0xBE, _) | (0xBF, _) => "Network monitor",
+            _ => "Other service",
+        }
+    }
+
+    /// The suffix as the usual `<20>` notation.
+    pub fn suffix_text(&self) -> String {
+        format!("<{:02X}>", self.suffix)
+    }
 }
 
 /// A node status answer.
@@ -68,6 +104,11 @@ impl NodeStatus {
     /// Offers Windows file sharing (the server service registers 0x20).
     pub fn file_server(&self) -> bool {
         self.names.iter().any(|n| !n.group && n.suffix == 0x20)
+    }
+
+    /// Is a domain controller (registers the domain's 0x1C group name).
+    pub fn domain_controller(&self) -> bool {
+        self.names.iter().any(|n| n.group && n.suffix == 0x1C)
     }
 }
 
@@ -176,6 +217,26 @@ pub(crate) fn query(
         );
         receive(&mut out);
     }
+    // UDP may drop a question or its answer: ask the silent ones once more
+    // after a short wait.
+    let pause = Instant::now() + (listen / 3).min(Duration::from_millis(500));
+    while Instant::now() < pause && !cancel.load(Ordering::Relaxed) && out.len() < hosts.len() {
+        receive(&mut out);
+    }
+    for (i, &host) in hosts.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return out;
+        }
+        if out.contains_key(&host) {
+            continue;
+        }
+        pacer.wait(cancel);
+        let _ = socket.send_to(
+            &build_query(0x4F00 | (i as u16 & 0xFF)),
+            SocketAddr::from((host, NETBIOS_PORT)),
+        );
+        receive(&mut out);
+    }
     let deadline = Instant::now() + listen;
     while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) && out.len() < hosts.len() {
         receive(&mut out);
@@ -227,6 +288,29 @@ mod tests {
         assert_eq!(status.computer_name(), Some("DESKTOP-42"));
         assert_eq!(status.workgroup(), Some("WORKGROUP"));
         assert!(status.file_server());
+        assert!(!status.domain_controller());
+        let roles: Vec<(String, &str)> = status
+            .names
+            .iter()
+            .map(|n| (format!("{} {}", n.name, n.suffix_text()), n.role()))
+            .collect();
+        assert_eq!(
+            roles,
+            [
+                ("DESKTOP-42 <00>".to_owned(), "Computer name"),
+                ("WORKGROUP <00>".to_owned(), "Workgroup or domain"),
+                ("DESKTOP-42 <20>".to_owned(), "File and printer sharing"),
+            ]
+        );
+        assert_eq!(
+            NbName {
+                name: "CORP".into(),
+                suffix: 0x1C,
+                group: true
+            }
+            .role(),
+            "Domain controller"
+        );
         assert_eq!(
             status.mac.map(|m| m.to_string()).as_deref(),
             Some("00:1b:21:aa:bb:cc")
