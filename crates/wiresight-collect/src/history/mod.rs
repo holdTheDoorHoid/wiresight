@@ -598,6 +598,21 @@ impl History {
         lock(&self.usage).report_range(crate::quality::time::now(), start, end, reach)
     }
 
+    /// Use between `start` and `end` (Unix seconds) shaped for charts,
+    /// counting only traffic with the given reach. `sample_secs` is the
+    /// time between snapshots.
+    pub fn usage_chart(
+        &self,
+        start: u64,
+        end: u64,
+        reach: ReachFilter,
+        sample_secs: u64,
+    ) -> crate::UsageChart {
+        let now = crate::quality::time::now();
+        let tz = crate::quality::time::offset_at(end.min(now));
+        lock(&self.usage).chart(now, start, end, reach, sample_secs, tz)
+    }
+
     /// Use between `start` and `end` grouped by host, country, service or
     /// publisher. `country` names the country of an address.
     pub fn breakdown(

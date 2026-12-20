@@ -18,6 +18,7 @@ pub mod quality;
 pub mod reports;
 mod resources;
 pub mod usage;
+pub mod usage_chart;
 pub mod virustotal;
 
 pub use collector::{Handle, restart_elevated, spawn};
@@ -26,6 +27,7 @@ pub use hash::sha256_file;
 pub use history::History;
 pub use images::VtStatus;
 pub use usage::{Breakdown, BreakdownRow, Pattern, ReachFilter, UsageRow};
+pub use usage_chart::UsageChart;
 /// Call once at start-up, before any window opens, so host names can be
 /// read from the DNS cache.
 pub use wiresight_win::init_com_security;

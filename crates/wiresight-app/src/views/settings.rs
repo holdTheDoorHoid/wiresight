@@ -7,7 +7,7 @@ use wiresight_core::APP_NAME;
 
 use crate::app::App;
 use crate::format;
-use crate::prefs::UsageWindow;
+use crate::prefs::{ChartStyle, LiveStyle, UsageWindow};
 use crate::theme;
 use crate::views::overview::card_toggles;
 use crate::widgets::{self, card};
@@ -456,6 +456,45 @@ impl App {
         field(ui, "Speeds in", |ui| {
             ui.radio_value(&mut appearance.bits, false, "Bytes per second (MB/s)");
             ui.radio_value(&mut appearance.bits, true, "Bits per second (Mbit/s)");
+        });
+
+        sub(ui, "Chart styles");
+        let before = self.prefs.traffic_chart;
+        field(ui, "Traffic chart style", |ui| {
+            egui::ComboBox::from_id_salt("traffic-chart-style")
+                .selected_text(self.prefs.traffic_chart.label())
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for style in ChartStyle::ALL {
+                        ui.selectable_value(&mut self.prefs.traffic_chart, style, style.label())
+                            .on_hover_text(style.explain());
+                    }
+                });
+        });
+        if self.prefs.traffic_chart != before {
+            self.usage_page.chart_style = None;
+        }
+        ui.add(
+            egui::Label::new(widgets::small(format!(
+                "{} The buttons on the Traffic page's chart switch styles for the moment; \
+                 this is the one it starts with.",
+                self.prefs.traffic_chart.explain()
+            )))
+            .wrap(),
+        );
+        field(ui, "Overview graph style", |ui| {
+            egui::ComboBox::from_id_salt("overview-graph-style")
+                .selected_text(self.prefs.overview.chart_style.label())
+                .width(180.0)
+                .show_ui(ui, |ui| {
+                    for style in LiveStyle::ALL {
+                        ui.selectable_value(
+                            &mut self.prefs.overview.chart_style,
+                            style,
+                            style.label(),
+                        );
+                    }
+                });
         });
 
         sub(ui, "Overview cards");

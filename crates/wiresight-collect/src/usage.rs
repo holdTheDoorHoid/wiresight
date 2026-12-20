@@ -17,6 +17,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use wiresight_core::{AddrScope, Protocol};
 
+use crate::usage_chart::{ChartBuilder, UsageChart};
+
 /// How long fine-grained samples are kept.
 const FINE_WINDOW: u64 = 15 * 60;
 /// Buckets in a report's series, for sparklines.
@@ -624,6 +626,71 @@ impl UsageHistory {
         rows
     }
 
+    /// Use between `start` and `end`, counting only traffic `reach`
+    /// admits, shaped for charts. `now` is the current time, `fine_step`
+    /// the seconds between snapshots, and `tz_minutes` the local offset
+    /// from UTC that buckets line up with.
+    pub(crate) fn chart(
+        &self,
+        now: u64,
+        start: u64,
+        end: u64,
+        reach: ReachFilter,
+        fine_step: u64,
+        tz_minutes: i32,
+    ) -> UsageChart {
+        let end = end.max(start + 60);
+        let window = end - start;
+        // The same choice of detail as `report_range`.
+        let use_fine = window <= FINE_WINDOW && start + FINE_WINDOW >= now;
+        let live = end >= now;
+        let step = if use_fine { fine_step.max(1) } else { 60 };
+        let mut chart = ChartBuilder::new(start, end, step, tz_minutes);
+        // Records as `(time placed, down, up)`.
+        let records = |fine: &VecDeque<Sample>, minutes: &VecDeque<Sample>| -> Vec<Sample> {
+            if use_fine {
+                fine.iter()
+                    .filter(|s| s.0 >= start && s.0 <= end)
+                    .copied()
+                    .collect()
+            } else {
+                minutes
+                    .iter()
+                    .filter(|m| {
+                        let t = m.0 * 60;
+                        t >= start && (t < end || (live && t <= end))
+                    })
+                    .map(|&(minute, d, u)| ((minute * 60 + 30).min(end), d, u))
+                    .collect()
+            }
+        };
+        for (key, program) in &self.programs {
+            let list = match reach {
+                ReachFilter::Local => records(&program.fine_local, &program.local),
+                ReachFilter::Both => records(&program.fine, &program.minutes),
+                ReachFilter::Internet => {
+                    let mut local: HashMap<u64, (u64, u64)> = HashMap::new();
+                    for (at, d, u) in records(&program.fine_local, &program.local) {
+                        let e = local.entry(at).or_default();
+                        e.0 += d;
+                        e.1 += u;
+                    }
+                    records(&program.fine, &program.minutes)
+                        .into_iter()
+                        .map(|(at, d, u)| {
+                            let (ld, lu) = local.remove(&at).unwrap_or_default();
+                            (at, d.saturating_sub(ld), u.saturating_sub(lu))
+                        })
+                        .collect()
+                }
+            };
+            for (at, d, u) in list {
+                chart.add(key, &program.name, at, d, u);
+            }
+        }
+        chart.finish()
+    }
+
     /// Use between `start` and `end` grouped `by` host, country, service or
     /// publisher (for programs, see [`Self::report_range`]). `country`
     /// names an address's country.
@@ -999,6 +1066,32 @@ mod tests {
                 .report(start + 2 * 86_400, Duration::from_secs(86_400))
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn charts_by_reach_and_range() {
+        let mut history = UsageHistory::load(None, 1);
+        let start = 1_700_000_000 - 1_700_000_000 % 3600;
+        history.record(start + 90, vec![delta("a", 1000)]);
+        history.record_detail(start + 90, [("a".to_owned(), 400, 0)], [], []);
+        history.record(start + 1290, vec![delta("b", 3000)]);
+        // An hour later only the minutes remain.
+        let now = start + 3600;
+        let chart = history.chart(now, start, now, ReachFilter::Both, 2, 0);
+        assert_eq!(chart.buckets.len(), 12);
+        assert_eq!(chart.sample_secs, 60);
+        assert_eq!(chart.buckets[0].down, 1000);
+        assert_eq!(chart.buckets[4].down, 3000);
+        assert_eq!(chart.programs[0].key, "b");
+        let local = history.chart(now, start, now, ReachFilter::Local, 2, 0);
+        assert_eq!(local.down(), 400);
+        let internet = history.chart(now, start, now, ReachFilter::Internet, 2, 0);
+        assert_eq!(internet.buckets[0].down, 600);
+        assert_eq!(internet.down(), 3600);
+        // A past range uses the minutes too.
+        let part = history.chart(now, start, start + 300, ReachFilter::Both, 2, 0);
+        assert_eq!(part.down(), 1000);
+        assert_eq!(part.buckets.len(), 20);
     }
 
     #[test]

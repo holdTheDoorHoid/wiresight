@@ -24,7 +24,12 @@ cloud service behind it.
   rate, share of all traffic, a trend chart, every remote address this PC
   talks to with its traffic, and per-adapter totals.
   Usage can be broken down by program, host, country, service or publisher,
-  for internet or local traffic, a day, week or month at a time.
+  for internet or local traffic, a day, week or month at a time. A usage
+  chart above the table can be drawn as lines, candlesticks (slowest,
+  typical and fastest moments per period), columns, stacked columns, the
+  five busiest programs, an hour-by-day grid, or a mirrored area; click a
+  period to list only its programs. Pick the default in Settings › Display,
+  along with Line, Mirrored area or Columns for the live graph.
 - **Graph** – click a moment to see the busiest programs and hosts then;
   alerts show as dots on the time line, idle stretches are shaded, and
   *Save picture* saves it to Pictures. Choose graph colours, and bytes or

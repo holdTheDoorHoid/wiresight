@@ -9,6 +9,7 @@ use eframe::egui::{
 
 use crate::columns::TableColumn;
 use crate::format;
+use crate::prefs::LiveStyle;
 use crate::theme::{self, BORDER, CARD, FAINT, MUTED, RADIUS, icon};
 use wiresight_collect::Pattern;
 
@@ -48,6 +49,8 @@ pub struct GraphExtras<'a> {
     pub markers: &'a [Marker],
     /// A moment the user clicked, drawn as a line.
     pub pinned: Option<f64>,
+    /// How the rates are drawn.
+    pub style: LiveStyle,
 }
 
 pub fn card_frame() -> Frame {
@@ -121,7 +124,7 @@ pub fn stat(ui: &mut Ui, label: &str, value: &str, detail: &str, color: Color32)
 }
 
 /// Round a rate up to a tidy axis maximum: 1, 2 or 5 times a power of 1024.
-fn axis_max(peak: f64) -> f64 {
+pub(crate) fn axis_max(peak: f64) -> f64 {
     let mut unit = 1024.0;
     loop {
         for step in [1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0] {
@@ -166,6 +169,7 @@ pub fn smooth(points: &[Pos2], floor: f32) -> Vec<Pos2> {
     out
 }
 
+/// Shaded area between a line and `baseline`, which may lie above it.
 pub fn area(points: &[Pos2], baseline: f32, color: Color32) -> Shape {
     let mut mesh = Mesh::default();
     let top = color.gamma_multiply(0.80);
@@ -206,11 +210,38 @@ pub fn traffic_graph(
     let max = axis_max(peak.max(1024.0));
 
     let x_of = |at: f64| plot.right() - ((now - at) / window) as f32 * plot.width();
-    let y_of = |value: f64| plot.bottom() - (value / max) as f32 * plot.height();
+    let mirrored = extras.style == LiveStyle::Mirrored;
+    let middle = plot.center().y;
+    // Rates rise from the bottom; mirrored, download rises from the middle
+    // and upload hangs below it.
+    let y_at = |value: f64, upload: bool| {
+        let share = (value / max) as f32;
+        match (mirrored, upload) {
+            (false, _) => plot.bottom() - share * plot.height(),
+            (true, false) => middle - share * plot.height() / 2.0,
+            (true, true) => middle + share * plot.height() / 2.0,
+        }
+    };
+    let y_of = |value: f64| y_at(value, false);
 
-    for step in 0..=4 {
-        let value = max * f64::from(step) / 4.0;
-        let y = y_of(value);
+    let grid: Vec<(f32, f64)> = if mirrored {
+        (-2..=2i32)
+            .map(|s| {
+                (
+                    middle - s as f32 * plot.height() / 4.0,
+                    max * f64::from(s.unsigned_abs()) / 2.0,
+                )
+            })
+            .collect()
+    } else {
+        (0..=4)
+            .map(|s| {
+                let v = max * f64::from(s) / 4.0;
+                (y_of(v), v)
+            })
+            .collect()
+    };
+    for (y, value) in grid {
         painter.hline(
             plot.x_range(),
             y,
@@ -267,17 +298,64 @@ pub fn traffic_graph(
             theme::DEEP.gamma_multiply(0.55),
         );
     }
-    for (color, pick) in [
-        (theme::up(), (|s: &Sample| s.up) as fn(&Sample) -> f64),
-        (theme::down(), |s: &Sample| s.down),
-    ] {
-        let points: Vec<Pos2> = visible
-            .iter()
-            .map(|s| Pos2::new(x_of(s.at), y_of(pick(s))))
-            .collect();
-        let points = smooth(&points, plot.bottom());
-        clip.add(area(&points, plot.bottom(), color));
-        clip.line(points, Stroke::new(1.5, color.gamma_multiply(1.0)));
+    /// Colour, the rate drawn, and whether it is the upload.
+    type Series = (Color32, fn(&Sample) -> f64, bool);
+    let series: [Series; 2] = [
+        (theme::up(), |s: &Sample| s.up, true),
+        (theme::down(), |s: &Sample| s.down, false),
+    ];
+    match extras.style {
+        LiveStyle::Line | LiveStyle::Mirrored => {
+            let baseline = if mirrored { middle } else { plot.bottom() };
+            for (color, pick, upload) in series {
+                let points: Vec<Pos2> = visible
+                    .iter()
+                    .map(|s| Pos2::new(x_of(s.at), y_at(pick(s), upload)))
+                    .collect();
+                // Keep the smoothed curve on its own side of the axis.
+                let points = if mirrored && upload {
+                    smooth(&points, plot.bottom())
+                        .into_iter()
+                        .map(|p| Pos2::new(p.x, p.y.max(middle)))
+                        .collect()
+                } else {
+                    smooth(&points, baseline)
+                };
+                clip.add(area(&points, baseline, color));
+                clip.line(points, Stroke::new(1.5, color));
+            }
+            if mirrored {
+                clip.hline(
+                    plot.x_range(),
+                    middle,
+                    Stroke::new(1.0, MUTED.gamma_multiply(0.5)),
+                );
+            }
+        }
+        LiveStyle::Columns => {
+            // A pair of bars per sample, ending at its time; as wide as
+            // the usual gap between samples.
+            let first = x_of(visible[0].at);
+            let last = x_of(visible[visible.len() - 1].at);
+            let gap = ((last - first) / (visible.len() - 1) as f32).max(2.0);
+            for s in &visible {
+                let x = x_of(s.at);
+                for (i, (color, pick, _)) in series.iter().rev().enumerate() {
+                    let left = x - gap * 0.92 + i as f32 * gap * 0.45;
+                    let top = y_of(pick(s));
+                    if top < plot.bottom() - 0.5 {
+                        clip.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(left, top),
+                                Pos2::new(left + (gap * 0.42).max(1.0), plot.bottom()),
+                            ),
+                            CornerRadius::same(1),
+                            *color,
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // Alerts on the time line: a small dot under the plot, with the text on hover.
@@ -337,8 +415,10 @@ pub fn traffic_graph(
                 plot.y_range(),
                 Stroke::new(1.0, MUTED.gamma_multiply(0.6)),
             );
-            painter.circle_filled(Pos2::new(x, y_of(sample.down)), 3.5, theme::down());
-            painter.circle_filled(Pos2::new(x, y_of(sample.up)), 3.5, theme::up());
+            if extras.style != LiveStyle::Columns {
+                painter.circle_filled(Pos2::new(x, y_at(sample.down, false)), 3.5, theme::down());
+                painter.circle_filled(Pos2::new(x, y_at(sample.up, true)), 3.5, theme::up());
+            }
             let mut text = format!(
                 "{} ago\n↓ {}\n↑ {}",
                 format::age((now - sample.at).max(0.0) as u64),
@@ -351,25 +431,31 @@ pub fn traffic_graph(
             if sample.moment.is_some() {
                 text.push_str("\nClick to see who");
             }
-            let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
-            let size = galley.size() + Vec2::new(20.0, 14.0);
-            let left = if x + 12.0 + size.x > plot.right() {
-                x - 12.0 - size.x
-            } else {
-                x + 12.0
-            };
-            let tip = Rect::from_min_size(Pos2::new(left, plot.top() + 8.0), size);
-            painter.rect_filled(tip, CornerRadius::same(8), theme::SURFACE);
-            painter.rect_stroke(
-                tip,
-                CornerRadius::same(8),
-                Stroke::new(1.0, BORDER),
-                StrokeKind::Inside,
-            );
-            painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
+            hover_tip(&painter, plot, x, text);
         }
     }
     clicked
+}
+
+/// A read-out box beside `x` at the top of `plot`, flipping to the left
+/// near the right edge.
+pub(crate) fn hover_tip(painter: &egui::Painter, plot: Rect, x: f32, text: String) {
+    let galley = painter.layout_no_wrap(text, FontId::proportional(12.0), theme::TEXT);
+    let size = galley.size() + Vec2::new(20.0, 14.0);
+    let left = if x + 12.0 + size.x > plot.right() {
+        (x - 12.0 - size.x).max(plot.left() - 60.0)
+    } else {
+        x + 12.0
+    };
+    let tip = Rect::from_min_size(Pos2::new(left, plot.top() + 8.0), size);
+    painter.rect_filled(tip, CornerRadius::same(8), theme::SURFACE);
+    painter.rect_stroke(
+        tip,
+        CornerRadius::same(8),
+        Stroke::new(1.0, BORDER),
+        StrokeKind::Inside,
+    );
+    painter.galley(tip.min + Vec2::new(10.0, 7.0), galley, theme::TEXT);
 }
 
 /// Horizontal bar showing `fraction` of the available width.

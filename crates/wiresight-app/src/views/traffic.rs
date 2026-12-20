@@ -8,13 +8,14 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Layout, RichText, Sense, Ui, Vec2};
 use egui_extras::{Column, TableBuilder};
 use wiresight_collect::reports::{Period, PeriodKind};
-use wiresight_collect::{Breakdown, BreakdownRow, ReachFilter, UsageRow};
+use wiresight_collect::{Breakdown, BreakdownRow, ReachFilter, UsageChart, UsageRow};
 use wiresight_core::{AddrScope, Snapshot};
 
 use crate::app::App;
+use crate::charts;
 use crate::columns::{TableColumn, UsageCol};
 use crate::format;
-use crate::prefs::UsageWindow;
+use crate::prefs::{ChartStyle, UsageWindow};
 use crate::theme::{self, FAINT, MUTED};
 use crate::views::remote;
 use crate::views::table::{self, ROW_HEIGHT, directed, text_cmp};
@@ -33,6 +34,8 @@ const RANGE_EVERY: Duration = Duration::from_secs(5);
 enum Span {
     Window(UsageWindow),
     Period(Period),
+    /// A stretch picked on the usage chart, Unix seconds.
+    Picked(u64, u64),
 }
 
 /// Rows worked out for a key, and when.
@@ -46,6 +49,12 @@ pub(crate) struct UsagePage {
     /// A calendar day, week or month instead of a recent window.
     pub period: Option<Period>,
     sort: Option<(BreakCol, bool)>,
+    /// Chart style picked on the page this session; until then the
+    /// default from Settings.
+    pub chart_style: Option<ChartStyle>,
+    /// A stretch clicked on the chart; the table lists only it.
+    pub picked: Option<(u64, u64)>,
+    chart: Option<(Span, ReachFilter, Instant, Arc<UsageChart>)>,
     rows: Option<Cached<(Span, ReachFilter), UsageRow>>,
     groups: Option<Cached<(Span, ReachFilter, Breakdown), BreakdownRow>>,
 }
@@ -135,6 +144,7 @@ fn bounds(span: Span, now: u64) -> (u64, u64) {
     match span {
         Span::Window(w) => (now.saturating_sub(w.seconds()), now),
         Span::Period(p) => (p.start, p.end),
+        Span::Picked(start, end) => (start, end),
     }
 }
 
@@ -300,7 +310,17 @@ impl PatternRank for wiresight_collect::Pattern {
 }
 
 impl App {
+    /// The span shown: a stretch picked on the chart, or else the
+    /// chart's own span.
     fn usage_span(&self) -> Span {
+        match self.usage_page.picked {
+            Some((start, end)) => Span::Picked(start, end),
+            None => self.chart_span(),
+        }
+    }
+
+    /// The span of the usage chart: a recent window or a calendar period.
+    fn chart_span(&self) -> Span {
         match self.usage_page.period {
             Some(p) => Span::Period(p),
             None => Span::Window(self.prefs.traffic_window),
@@ -312,6 +332,10 @@ impl App {
         let mut phrase = match self.usage_span() {
             Span::Window(w) => w.phrase().to_owned(),
             Span::Period(p) => p.phrase(App::wall_clock()),
+            Span::Picked(start, end) => {
+                let tz = wiresight_collect::quality::time::offset_at(start);
+                charts::range_text(start, end, tz)
+            }
         };
         match self.usage_page.reach {
             ReachFilter::Both => {}
@@ -338,6 +362,31 @@ impl App {
         let rows = Arc::new(self.collector.history().usage_range(start, end, reach));
         self.usage_page.rows = Some(((span, reach), Instant::now(), rows.clone()));
         rows
+    }
+
+    /// The usage chart for the chart's span and the reach chosen. The
+    /// screenshot tour shows sample data when nothing was recorded.
+    fn usage_chart(&mut self) -> Arc<UsageChart> {
+        let span = self.chart_span();
+        let reach = self.usage_page.reach;
+        if let Some((s, r, at, chart)) = &self.usage_page.chart
+            && (*s, *r) == (span, reach)
+            && at.elapsed() < RANGE_EVERY
+        {
+            return chart.clone();
+        }
+        let (start, end) = bounds(span, App::wall_clock());
+        let step = self.prefs.refresh_secs.ceil().max(1.0) as u64;
+        let mut chart = self
+            .collector
+            .history()
+            .usage_chart(start, end, reach, step);
+        if self.touring() && chart.is_empty() {
+            chart = charts::sample_chart(chart.start, chart.end, chart.tz_minutes);
+        }
+        let chart = Arc::new(chart);
+        self.usage_page.chart = Some((span, reach, Instant::now(), chart.clone()));
+        chart
     }
 
     /// Use grouped by host, country, service or publisher.
@@ -527,6 +576,13 @@ impl App {
         let has_icons = self.has_icons;
         let mut open = None;
         let mut copied = None;
+        let chart = self.usage_chart();
+        let shown_style = self
+            .usage_page
+            .chart_style
+            .unwrap_or(self.prefs.traffic_chart);
+        let mut style = shown_style;
+        let mut picked = self.usage_page.picked;
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -636,7 +692,29 @@ impl App {
                 for r in ReachFilter::ALL {
                     ui.selectable_value(&mut reach, r, r.label());
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    charts::style_picker(ui, &mut style);
+                });
             });
+            ui.add_space(4.0);
+            if let Some(range) = charts::usage_chart(ui, &chart, style, picked, 220.0) {
+                picked = (picked != Some(range)).then_some(range);
+            }
+            if let Some((start, end)) = picked {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        widgets::strong(format!(
+                            "Showing {} only",
+                            charts::range_text(start, end, chart.tz_minutes)
+                        ))
+                        .color(theme::ACCENT_LIGHT),
+                    );
+                    if ui.small_button("Show the whole span").clicked() {
+                        picked = None;
+                    }
+                });
+            }
+            ui.add_space(4.0);
             let what = match breakdown {
                 Breakdown::Programs => "Every program that used the network",
                 Breakdown::Hosts => "Every remote host this PC exchanged data with",
@@ -645,8 +723,9 @@ impl App {
                 Breakdown::Publishers => "Data by who signed the programs",
             };
             ui.label(widgets::small(format!(
-                "{what} in {phrase}. Byte counts in the copied table are exact. Usage is kept \
-                 for {keep_days} days (Settings › Traffic)."
+                "{what} in {phrase}. Click a stretch of the chart to list only it. Byte counts \
+                 in the copied table are exact. Usage is kept for {keep_days} days (Settings › \
+                 Traffic)."
             )));
             ui.add_space(6.0);
             if !measuring && usage.is_empty() && groups.as_ref().is_none_or(|g| g.is_empty()) {
@@ -745,6 +824,14 @@ impl App {
                 )));
             }
         });
+        // A picked stretch belongs to the span it was picked in.
+        if window != self.prefs.traffic_window || period != self.usage_page.period {
+            picked = None;
+        }
+        self.usage_page.picked = picked;
+        if style != shown_style {
+            self.usage_page.chart_style = Some(style);
+        }
         self.prefs.traffic_window = window;
         self.prefs.usage_sort = sort;
         self.usage_page.breakdown = breakdown;

@@ -24,6 +24,7 @@ Status key:
 | Click the graph to see the apps and hosts at that moment (Free) | Built | Click to pin a moment; top programs and hosts for that minute. |
 | Graph views: All, Apps, Traffic type, Publishers (Free) | Built | Usage breakdowns by program, host, country, service (port) and publisher. |
 | Time ranges 5 min to a month, zoom sliders (Free) | Partial | Live graph up to 7 days; Traffic page steps through days, weeks and months. No drag-zoom sliders. |
+| Graph styles (Free) | Built | Traffic page chart as lines, candlesticks, columns, stacked columns, top programs, hour-by-day grid or mirrored area; click a period to filter the table. Live graph as line, mirrored area or columns. Defaults in Settings › Display. |
 | Alert markers on the graph timeline (Free) | Built | |
 | Idle periods shaded on the graph (Free) | Built | |
 | Pause the graph (Free) | Have | |
