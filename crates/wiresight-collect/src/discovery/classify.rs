@@ -715,6 +715,9 @@ pub fn classify(device: &Device, vendor: Option<&str>) -> Guess {
     announced_clues(device, &mut s);
     upnp_clues(device, &mut s);
     port_clues(device, &mut s);
+    for (kind, weight, reason) in super::device_api::clues(device) {
+        s.add(kind, weight, reason);
+    }
     name_clues(device, &mut s);
     if device.netbios_name.is_some() {
         s.add(

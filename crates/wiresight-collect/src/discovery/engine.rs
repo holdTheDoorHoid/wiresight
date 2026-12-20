@@ -18,7 +18,9 @@ use super::schedule::{self, Cadence, NetworkWatch, Priority, RoundKind};
 use super::services::PortPreset;
 use super::store::{Device, Event, NameFacts, Observation, Round, Session, Source, Store};
 use super::sweep::{SweepOptions, Target, sweep};
-use super::{AutoMode, Config, identity, ipv6, lookup, mdns, netbios, passive, portscan, ssdp};
+use super::{
+    AutoMode, Config, device_api, identity, ipv6, lookup, mdns, netbios, passive, portscan, ssdp,
+};
 
 /// A network this PC is attached to, through one adapter.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -971,6 +973,9 @@ impl Worker {
         let oui = &self.oui;
         let events = self.store.apply_round(finished, &round, |m| oui.lookup(m));
         let _ = events;
+        if active && !self.shared.cancel.load(Ordering::Relaxed) {
+            self.ask_devices(None, manual, &job);
+        }
         self.last_round = Some((finished, active));
         let scan_after = active
             && self.config.ports_with_network_scan
@@ -1133,6 +1138,24 @@ impl Worker {
         names
     }
 
+    /// Ask devices that gave a clue about themselves (smart-device
+    /// information pages); see [`device_api::run`].
+    fn ask_devices(&mut self, only: Option<&[IpAddr]>, force: bool, job: &JobProgress) {
+        let attached = attached(&self.networks);
+        let oui = &self.oui;
+        device_api::run(
+            &mut self.store,
+            &self.config.ask,
+            &attached,
+            only,
+            force,
+            now(),
+            |m| oui.lookup(m),
+            &self.shared.cancel,
+            job,
+        );
+    }
+
     fn scan_ports(&mut self, targets: &[IpAddr], preset: PortPreset, custom: &str) {
         let ports = match preset.ports(custom) {
             Ok(p) => p,
@@ -1180,6 +1203,7 @@ impl Worker {
                 host.complete,
             );
         }
+        self.ask_devices(Some(&allowed), true, &job);
         self.error = None;
         self.save();
         self.end();

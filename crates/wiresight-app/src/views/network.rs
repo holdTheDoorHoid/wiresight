@@ -1,6 +1,7 @@
 //! Network: devices on the local network, and an audit of open ports on this
 //! PC and on those devices.
 
+mod asked;
 mod identity;
 
 use std::cmp::Ordering;
@@ -1173,6 +1174,7 @@ impl App {
 
                 self.device_ports(ui, entry, now, action);
                 ui.add_space(10.0);
+                self.asked_detail(ui, entry);
 
                 if d.ip_history.len() > 1 {
                     widgets::caption(ui, "Addresses used");
@@ -1943,6 +1945,7 @@ impl App {
                 "A full scan tries 65,535 ports per device and takes minutes each.",
             ));
         }
+        asked::ask_settings(ui, &mut config.ask, config.banners);
 
         sub(ui, "History");
         field(ui, "Keep devices and changes for", |ui| {

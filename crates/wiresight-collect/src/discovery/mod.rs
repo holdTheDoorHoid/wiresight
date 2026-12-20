@@ -14,8 +14,11 @@
 pub mod announce;
 pub mod audit;
 pub mod banner;
+pub mod cert;
 pub mod classify;
+pub mod device_api;
 mod engine;
+pub mod favicon;
 pub mod identity;
 mod inflight;
 pub mod ipv6;
@@ -152,6 +155,8 @@ pub struct Config {
     pub listen: ListenConfig,
     /// Device names, what devices announce, and private addresses.
     pub identity: identity::IdentityConfig,
+    /// Web pages, certificates, and asking smart devices about themselves.
+    pub ask: device_api::AskConfig,
 }
 
 impl Default for Config {
@@ -188,6 +193,7 @@ impl Default for Config {
             engine: ScanEngine::default(),
             listen: ListenConfig::default(),
             identity: identity::IdentityConfig::default(),
+            ask: device_api::AskConfig::default(),
         }
     }
 }
@@ -213,6 +219,7 @@ impl Config {
             max_timeout: Duration::from_millis(u64::from(high.max(low))),
             adaptive: self.adaptive_timeout,
             banners: self.banners,
+            web: self.ask.web(),
         }
     }
 
@@ -268,6 +275,7 @@ mod tests {
         assert_eq!(loaded.oui_update_days, 30);
         assert_eq!(loaded.oui_next_update(1000), None);
         assert_eq!(loaded.identity, identity::IdentityConfig::default());
+        assert_eq!(loaded.ask, device_api::AskConfig::default());
         let auto = Config {
             oui_auto_update: true,
             oui_update_days: 0,
