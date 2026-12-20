@@ -31,45 +31,57 @@ const HISTORY_ROWS: usize = 200;
 /// A part of the Internet page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum Tab {
+    /// Key facts, the charts and every result.
     #[default]
-    Summary,
     Dashboard,
+    /// Speed, delay and loss.
     Speed,
-    Latency,
+    /// This PC's DNS, the DNS check and the provider comparison.
     Dns,
-    DnsCheck,
-    Providers,
     Route,
     Outages,
-    History,
 }
 
 impl Tab {
-    const ALL: [Tab; 10] = [
-        Tab::Summary,
+    const ALL: [Tab; 5] = [
         Tab::Dashboard,
         Tab::Speed,
-        Tab::Latency,
         Tab::Dns,
-        Tab::DnsCheck,
-        Tab::Providers,
         Tab::Route,
         Tab::Outages,
-        Tab::History,
     ];
 
     fn label(self) -> &'static str {
         match self {
-            Tab::Summary => "Summary",
             Tab::Dashboard => "Dashboard",
-            Tab::Speed => "Speed",
-            Tab::Latency => "Delay & loss",
+            Tab::Speed => "Speed & delay",
             Tab::Dns => "DNS",
-            Tab::DnsCheck => "DNS check",
-            Tab::Providers => "DNS providers",
             Tab::Route => "Route",
             Tab::Outages => "Outages",
-            Tab::History => "History",
+        }
+    }
+}
+
+/// A part of the DNS tab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DnsPart {
+    /// The scheduled DNS test: which server to use.
+    #[default]
+    Mine,
+    /// What your DNS servers really do.
+    Check,
+    /// Public DNS providers compared.
+    Providers,
+}
+
+impl DnsPart {
+    const ALL: [DnsPart; 3] = [DnsPart::Mine, DnsPart::Check, DnsPart::Providers];
+
+    fn label(self) -> &'static str {
+        match self {
+            DnsPart::Mine => "My DNS",
+            DnsPart::Check => "DNS check",
+            DnsPart::Providers => "Compare providers",
         }
     }
 }
@@ -87,6 +99,7 @@ pub(crate) struct Page {
     applied: Option<quality::Config>,
     event_seq: u64,
     tab: Tab,
+    dns_part: DnsPart,
     plan: TestPlan,
     new_target: (String, String),
     new_resolver: (String, String),
@@ -101,11 +114,10 @@ pub(crate) struct Page {
 
 /// For the screenshot tour: show the tab a step is named after.
 pub(crate) fn tour_tab(page: &mut Page, step: &str) {
-    page.tab = match step {
-        "internet-dashboard" => Tab::Dashboard,
-        "internet-dnscheck" => Tab::DnsCheck,
-        "internet-providers" => Tab::Providers,
-        _ => Tab::Summary,
+    (page.tab, page.dns_part) = match step {
+        "internet-dnscheck" => (Tab::Dns, DnsPart::Check),
+        "internet-providers" => (Tab::Dns, DnsPart::Providers),
+        _ => (Tab::Dashboard, DnsPart::Mine),
     };
 }
 
@@ -209,6 +221,16 @@ pub(super) fn card_title(ui: &mut Ui, title: &str, note: &str) {
         }
     });
     ui.add_space(4.0);
+}
+
+/// Heading of one part of a tab that stacks several.
+fn part_heading(ui: &mut Ui, title: &str, note: &str) {
+    ui.add_space(18.0);
+    ui.horizontal(|ui| {
+        ui.label(widgets::strong(title).size(19.0));
+        ui.label(widgets::muted(note));
+    });
+    ui.add_space(6.0);
 }
 
 /// A tidy axis maximum: 1, 2, 2.5 or 5 times a power of ten.
@@ -807,18 +829,43 @@ impl App {
             .show(ui, |ui| {
                 ui.set_max_width(ui.available_width() - 12.0);
                 match self.internet_page.tab {
-                    Tab::Summary => self.internet_summary(ui, &report),
-                    Tab::Dashboard => self.internet_dashboard(ui, &report),
-                    Tab::Speed => self.internet_speed(ui, &report),
-                    Tab::Latency => internet_latency(ui, &report),
-                    Tab::Dns => internet_dns(ui, &report),
-                    Tab::DnsCheck => self.internet_dns_check(ui),
-                    Tab::Providers => self.internet_providers(ui),
+                    Tab::Dashboard => self.internet_overview(ui, &report),
+                    Tab::Speed => {
+                        self.internet_speed(ui, &report);
+                        part_heading(ui, "Delay & loss", "how quickly and reliably it answers");
+                        internet_latency(ui, &report);
+                    }
+                    Tab::Dns => self.internet_dns_tab(ui, &report),
                     Tab::Route => internet_route(ui, &report),
                     Tab::Outages => internet_outages(ui, &report),
-                    Tab::History => self.internet_history(ui, &report),
                 }
             });
+    }
+
+    /// The Dashboard tab: key facts, the charts, then every result.
+    fn internet_overview(&mut self, ui: &mut Ui, report: &Report) {
+        self.internet_summary(ui, report);
+        part_heading(ui, "Charts", "pick a period; hover for exact values");
+        self.internet_dashboard(ui, report);
+        ui.add_space(14.0);
+        egui::CollapsingHeader::new(widgets::strong("All test results"))
+            .id_salt("internet-history")
+            .show(ui, |ui| self.internet_history(ui, report));
+    }
+
+    /// The DNS tab, with a small switch between its parts.
+    fn internet_dns_tab(&mut self, ui: &mut Ui, report: &Report) {
+        ui.horizontal(|ui| {
+            for part in DnsPart::ALL {
+                ui.selectable_value(&mut self.internet_page.dns_part, part, part.label());
+            }
+        });
+        ui.add_space(6.0);
+        match self.internet_page.dns_part {
+            DnsPart::Mine => internet_dns(ui, report),
+            DnsPart::Check => self.internet_dns_check(ui),
+            DnsPart::Providers => self.internet_providers(ui),
+        }
     }
 
     fn run_menu(&mut self, ui: &mut Ui) {
@@ -1000,7 +1047,8 @@ impl App {
             &report.speed_7d
         };
         let l = &report.latency_7d;
-        ui.columns(4, |columns| {
+        // Delay, loss and the charts are in the dashboard below, so not here.
+        ui.columns(3, |columns| {
             let (value, detail) = match (s.down_avg, s.up_avg) {
                 (Some(d), up) => (
                     format!("{} / {}", mbps(d), up.map_or("–".into(), mbps)),
@@ -1017,30 +1065,6 @@ impl App {
                 _ => theme::TEXT,
             };
             widgets::stat(&mut columns[0], "Average speed", &value, &detail, color);
-
-            let (value, detail, color) = match l.internet_ms {
-                Some(m) => (
-                    ms(m),
-                    format!(
-                        "jitter {} · loss {} (7 days)",
-                        l.jitter_ms.map_or("–".into(), ms),
-                        pct(l.loss.unwrap_or(0.0))
-                    ),
-                    if l.loss.unwrap_or(0.0) * 100.0 >= self.prefs.quality.loss_warn_pct {
-                        theme::WARNING
-                    } else {
-                        theme::TEXT
-                    },
-                ),
-                None => ("–".into(), "no ping results yet".into(), theme::TEXT),
-            };
-            widgets::stat(
-                &mut columns[1],
-                "Delay to the internet",
-                &value,
-                &detail,
-                color,
-            );
 
             let week: Vec<_> = report
                 .outages
@@ -1072,7 +1096,7 @@ impl App {
                     theme::WARNING,
                 )
             };
-            widgets::stat(&mut columns[2], "Outages this week", &value, &detail, color);
+            widgets::stat(&mut columns[1], "Outages this week", &value, &detail, color);
 
             let (value, detail) = match &report.dns_advice {
                 Some(a) => (
@@ -1089,25 +1113,14 @@ impl App {
                 ),
                 None => ("–".into(), "no DNS test yet".into()),
             };
-            widgets::stat(&mut columns[3], "Fastest DNS", &value, &detail, theme::TEXT);
+            widgets::stat(&mut columns[2], "Fastest DNS", &value, &detail, theme::TEXT);
         });
         ui.add_space(8.0);
+        // The Speed tab has the longer delay and speed charts.
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             card_title(ui, "What the results say", "");
             summary_lines(ui, &report.summary);
-        });
-        ui.add_space(8.0);
-        card(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            card_title(ui, "Delay, last 7 days", "median per hour");
-            latency_chart(ui, report, now);
-        });
-        ui.add_space(8.0);
-        card(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            card_title(ui, "Speed, last 30 days", "each dot is one test");
-            self.speed_chart(ui, report, now, 30);
         });
     }
 
