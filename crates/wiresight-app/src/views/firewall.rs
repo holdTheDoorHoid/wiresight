@@ -4,8 +4,14 @@
 //! Learning mode and application profiles live in `firewall/learning.rs`,
 //! threat lists in `firewall/threats.rs`.
 
+mod ask;
+mod bulk;
+mod cleanup;
 mod learning;
+mod networks;
+mod program;
 mod threats;
+mod transfer;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
@@ -24,8 +30,8 @@ use wiresight_collect::firewall::rule::{
 };
 use wiresight_collect::firewall::{
     Action, Attempt, Blocked, Builtin, Cause, Config, Direction, EngineState, Event, FeedService,
-    Firewall, Lifetime, Mode, Origin, Protocol, Remote, Rule, RuleFile, SYSTEM_PROGRAM, StartMode,
-    Status,
+    Firewall, Lifetime, Mode, Origin, ProgramSetting, Protocol, Remote, Rule, RuleFile,
+    SYSTEM_PROGRAM, StartMode, Status,
 };
 use wiresight_core::{AddrScope, ProcessEntry, Protocol as SocketProtocol, Snapshot, Socket};
 
@@ -149,6 +155,8 @@ struct Form {
     enabled: bool,
     note: String,
     origin: Origin,
+    /// Firewall profiles; empty means every profile.
+    profiles: Vec<u32>,
     error: Option<String>,
 }
 
@@ -185,7 +193,7 @@ impl Form {
                 .program
                 .as_ref()
                 .map_or(String::new(), |p| p.display().to_string()),
-            address: rule.remote.map_or(String::new(), |r| r.text()),
+            address: rule.remote.as_ref().map_or(String::new(), |r| r.text()),
             port,
             remote_ports: ports_text(&rule.remote_ports),
             local_ports: ports_text(&rule.local_ports),
@@ -205,6 +213,7 @@ impl Form {
             enabled: rule.enabled,
             note: rule.note.clone(),
             origin: rule.origin.clone(),
+            profiles: rule.profiles.ids(),
             error: None,
         }
     }
@@ -258,6 +267,7 @@ impl Form {
             note: self.note.trim().to_owned(),
             created: self.created,
             origin: self.origin.clone(),
+            profiles: self.profiles.iter().copied().collect(),
         };
         rule.validate()?;
         Ok(rule)
@@ -270,8 +280,11 @@ enum Confirm {
     /// Blocking a program that ships with Windows.
     BlockSystem(Rule),
     Delete(u64, String),
+    DeleteMany(Vec<u64>),
+    ImportReplace,
     Emergency,
     Lockdown,
+    Ask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -407,6 +420,27 @@ pub(crate) struct Page {
     seen_snapshot: u64,
     /// Learning ended at this time; its rules are offered for review.
     review_since: Option<u64>,
+    /// Ask to connect: questions waiting for an answer.
+    ask: wiresight_collect::firewall::ask::Queue,
+    /// `taken_at` of the snapshot last looked at for questions.
+    ask_seen_snapshot: u64,
+    /// Rules revision questions were last checked against.
+    ask_revision: u64,
+    /// Publishers of programs asked about, by lower-case path, kept for
+    /// programs that have since closed.
+    ask_publishers: HashMap<String, wiresight_core::SignatureStatus>,
+    /// Name typed for a new network profile.
+    new_profile: String,
+    /// The per-program settings panel, while open.
+    program_panel: Option<program::Panel>,
+    /// Rules ticked for a bulk action.
+    selected_rules: std::collections::BTreeSet<u64>,
+    /// Lines of the blocked list ticked for a bulk action.
+    selected_blocked: Vec<Blocked>,
+    /// How long rules made or changed by a bulk action last.
+    bulk_length: Length,
+    /// Export and import.
+    transfer: transfer::State,
 }
 
 impl Page {
@@ -447,6 +481,16 @@ impl Page {
             threat_alerted: HashMap::new(),
             seen_snapshot: 0,
             review_since: None,
+            ask: Default::default(),
+            ask_seen_snapshot: 0,
+            ask_revision: 0,
+            ask_publishers: HashMap::new(),
+            new_profile: String::new(),
+            program_panel: None,
+            selected_rules: Default::default(),
+            selected_blocked: Vec::new(),
+            bulk_length: Length::Always,
+            transfer: Default::default(),
         };
         page.refresh();
         page
@@ -514,6 +558,8 @@ pub(crate) enum Request {
     AddMany(Vec<Rule>),
     /// Open the form with this rule filled in.
     Customize(Rule),
+    /// Open the settings panel for this program.
+    ProgramSettings(PathBuf),
 }
 
 /// "Allow on the local network, block the internet" for one program: a
@@ -643,6 +689,18 @@ pub(crate) fn process_menu(ui: &mut Ui, process: &ProcessEntry, action: &mut Opt
         ))));
         ui.close();
     }
+    if program.as_os_str() != SYSTEM_PROGRAM
+        && ui
+            .button("Firewall settings for this program…")
+            .on_hover_text(
+                "Default action, and whether it may reach the internet, the local network, \
+                 other programs on this PC, or be reached from outside.",
+            )
+            .clicked()
+    {
+        *action = Some(RowAction::Firewall(Request::ProgramSettings(program)));
+        ui.close();
+    }
 }
 
 /// The port a "Block this port" entry should use, and whether it is a port
@@ -744,11 +802,20 @@ pub(crate) fn connection_menu(
         .clicked()
     {
         *action = Some(RowAction::Firewall(Request::Customize(Rule {
-            program,
+            program: program.clone(),
             remote: remote.map(Remote::Address),
             direction: Direction::Both,
             ..Rule::default()
         })));
+        ui.close();
+    }
+    if let Some(program) = program
+        && program.as_os_str() != SYSTEM_PROGRAM
+        && ui
+            .button(format!("Firewall settings for {}…", program_name(&program)))
+            .clicked()
+    {
+        *action = Some(RowAction::Firewall(Request::ProgramSettings(program)));
         ui.close();
     }
 }
@@ -825,6 +892,7 @@ fn cause_text(cause: Cause, file: &RuleFile) -> String {
             .map_or_else(|| format!("Rule {id} (removed)"), Rule::summary),
         Cause::Builtin(b) => format!("Built-in: {}", b.label()),
         Cause::Lockdown => "Lockdown: no rule allows it".to_owned(),
+        Cause::Ask => "Ask to connect: held back until you decide".to_owned(),
         Cause::BlockAll => "Block all".to_owned(),
         Cause::Loopback => "Traffic on this PC".to_owned(),
         Cause::ThreatList => "On a threat list you block".to_owned(),
@@ -836,6 +904,10 @@ fn event_text(event: &Event) -> String {
     match event {
         Event::NewProgram(b) => format!(
             "{} wants to go online and is blocked by lockdown. Open Firewall to allow it.",
+            b.name()
+        ),
+        Event::Ask(b) => format!(
+            "{} wants to go online and is held back until you decide.",
             b.name()
         ),
         Event::Blocked(b) => match b.remote {
@@ -883,6 +955,25 @@ fn event_text(event: &Event) -> String {
              the file's version is read at the next start, unless you change a rule first."
                 .to_owned()
         }
+        Event::ProfileSwitched {
+            name,
+            network: Some(network),
+        } => format!("Firewall profile {name} is now in force, for {network}"),
+        Event::ProfileSwitched {
+            name,
+            network: None,
+        } => format!("Unknown network: firewall profile {name} is now in force"),
+        Event::CleanedUp(1) => {
+            "Cleanup removed a firewall rule for a program that is gone or unused. See \
+             Settings › \
+             Firewall."
+                .to_owned()
+        }
+        Event::CleanedUp(n) => format!(
+            "Cleanup removed {n} firewall rules for programs that are gone or unused. See \
+             Settings › \
+             Firewall."
+        ),
     }
 }
 
@@ -1039,6 +1130,10 @@ impl App {
         match request {
             Request::Add(rule) => self.firewall_add(rule, true),
             Request::AddMany(rules) => self.firewall_add_many(rules),
+            Request::ProgramSettings(program) => {
+                self.firewall_program_open(&program);
+                self.view = View::Firewall;
+            }
             Request::Customize(rule) => {
                 self.firewall_page.form = Some(Form::from_rule(&rule, false));
                 self.firewall_page.tab = Tab::Rules;
@@ -1066,6 +1161,8 @@ impl App {
         let events = fw.take_events();
         page.refresh();
         page.refresh_feeds();
+        self.firewall_ask_tick(ctx, &events);
+        let page = &mut self.firewall_page;
         if let Some(Event::LearningEnded { since, .. }) = events
             .iter()
             .find(|e| matches!(e, Event::LearningEnded { .. }))
@@ -1075,6 +1172,15 @@ impl App {
         // Learning and threat-list alerts look at each new snapshot once.
         if self.snapshot.taken_at != self.firewall_page.seen_snapshot && !self.touring() {
             self.firewall_page.seen_snapshot = self.snapshot.taken_at;
+            if let Some(fw) = &self.firewall_page.firewall {
+                fw.note_seen(
+                    self.snapshot
+                        .processes
+                        .iter()
+                        .filter(|p| !p.sockets.is_empty())
+                        .filter_map(|p| p.info.exe.as_deref()),
+                );
+            }
             self.firewall_learn();
             self.threat_alerts();
         }
@@ -1083,6 +1189,8 @@ impl App {
         let mut notices = Vec::new();
         for event in &events {
             let (kind, b) = match event {
+                // Questions have their own cards.
+                Event::Ask(_) => continue,
                 Event::Blocked(b) => (ExternalKind::FirewallBlocked, b),
                 Event::NewProgram(b) => (ExternalKind::FirewallNewProgram, b),
                 other => {
@@ -1128,6 +1236,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_secs(1));
         }
         self.firewall_form(ctx);
+        self.firewall_program_panel(ctx);
         self.firewall_confirm(ctx);
     }
 
@@ -1139,6 +1248,7 @@ impl App {
         let now = App::wall_clock();
         let boot = self.firewall_page.boot();
         let elevated = snapshot.elevated;
+        let profiles = self.firewall_page.file.profiles.clone();
         let mut save = None;
         let mut cancel = false;
         let Some(form) = self.firewall_page.form.as_mut() else {
@@ -1156,6 +1266,7 @@ impl App {
             );
             ui.add_space(6.0);
             form_fields(ui, form, &snapshot, now);
+            networks::profile_picker(ui, &profiles, &mut form.profiles);
             ui.add_space(8.0);
             match form.build(now, boot) {
                 Ok(rule) => {
@@ -1233,6 +1344,18 @@ impl App {
             Confirm::Delete(_, summary) => {
                 ("Delete this rule?".to_owned(), summary.clone(), "Delete")
             }
+            Confirm::ImportReplace => (
+                "Replace your rules?".to_owned(),
+                self.firewall_import_question(),
+                "Replace",
+            ),
+            Confirm::DeleteMany(ids) => (
+                format!("Delete {} rules?", ids.len()),
+                "The selected rules are removed for good, from the list and from Windows. To \
+                 stop them for a while instead, turn them off."
+                    .to_owned(),
+                "Delete",
+            ),
             Confirm::Emergency => (
                 "Remove all Wiresight rules from Windows?".to_owned(),
                 "Every Wiresight filter is removed from Windows, the mode goes back to Normal \
@@ -1251,6 +1374,21 @@ impl App {
                     .to_owned(),
                 "Switch to lockdown",
             ),
+            Confirm::Ask => (
+                "Switch to Ask to connect?".to_owned(),
+                format!(
+                    "Programs without an Allow rule can no longer connect out until you answer. \
+                     When one tries, a small card appears in the {} corner of the screen, also \
+                     while Wiresight is minimised: Allow, Block, Local network only or Decide \
+                     later. Each answer except \"Decide later\" becomes a rule. Without an \
+                     answer within {} seconds the program stays blocked. Windows' own \
+                     essentials stay allowed, as in lockdown. While Wiresight is closed, \
+                     nobody is asked and new programs simply stay blocked.",
+                    self.prefs.firewall.ask_corner.label().to_lowercase(),
+                    self.prefs.firewall.ask_timeout_secs
+                ),
+                "Switch to Ask to connect",
+            ),
         };
         let mut answer = None;
         let response = egui::Modal::new(egui::Id::unique("firewall-confirm")).show(ctx, |ui| {
@@ -1260,7 +1398,7 @@ impl App {
             wrap(ui, body.as_str());
             ui.add_space(10.0);
             ui.horizontal(|ui| {
-                let danger = !matches!(confirm, Confirm::Lockdown);
+                let danger = !matches!(confirm, Confirm::Lockdown | Confirm::Ask);
                 let button = egui::Button::new(RichText::new(yes).color(if danger {
                     BLOCK
                 } else {
@@ -1290,6 +1428,14 @@ impl App {
                 }
                 self.notify("Rule deleted");
             }
+            Confirm::ImportReplace => self.firewall_import(true),
+            Confirm::DeleteMany(ids) => {
+                if let Some(fw) = self.firewall_handle() {
+                    fw.remove_rules(&ids);
+                }
+                self.firewall_page.selected_rules.clear();
+                self.notify(format!("{} rules deleted", ids.len()));
+            }
             Confirm::Emergency => {
                 if let Some(fw) = self.firewall_handle() {
                     fw.emergency_off();
@@ -1305,6 +1451,13 @@ impl App {
                     fw.set_mode(Mode::Lockdown);
                 }
                 self.notify("Lockdown is on");
+            }
+            Confirm::Ask => {
+                if let Some(fw) = self.firewall_handle() {
+                    fw.set_block_all(false);
+                    fw.set_mode(Mode::Ask);
+                }
+                self.notify("Ask to connect is on");
             }
         }
         self.firewall_page.loaded = None;
@@ -1338,6 +1491,8 @@ impl App {
                 ui.add_space(8.0);
                 self.firewall_modes(ui);
                 ui.add_space(8.0);
+                self.firewall_questions(ui);
+                self.firewall_networks(ui);
                 self.firewall_learning_card(ui);
                 ui.add_space(12.0);
                 let lists_on = threats::lists_on(&self.prefs.firewall.threat_lists);
@@ -1462,12 +1617,27 @@ impl App {
         let file = &page.file;
         let status = &page.status;
         let now = App::wall_clock();
-        let (mode, mode_detail, mode_color) = if file.block_all.is_some() {
+        let (mode, mode_detail, mode_color) = if file.paused.is_some() {
+            (
+                "Paused",
+                "No Wiresight filters in Windows".to_owned(),
+                theme::WARNING,
+            )
+        } else if file.block_all.is_some() {
             ("Block all", "Everything is cut off".to_owned(), BLOCK)
         } else if file.mode == Mode::Lockdown {
             (
                 "Lockdown",
                 "Only allowed programs go out".to_owned(),
+                theme::WARNING,
+            )
+        } else if file.mode == Mode::Ask {
+            (
+                "Ask",
+                match page.ask.open() {
+                    0 => "New programs are asked about".to_owned(),
+                    n => format!("{n} waiting for your answer"),
+                },
                 theme::WARNING,
             )
         } else {
@@ -1512,6 +1682,10 @@ impl App {
             "recorded when running as administrator".to_owned()
         };
         ui.columns(4, |columns| {
+            let mode_detail = format!(
+                "{mode_detail} · {} profile",
+                file.profiles.name(file.profiles.active)
+            );
             widgets::stat(&mut columns[0], "Mode", mode, &mode_detail, mode_color);
             widgets::stat(
                 &mut columns[1],
@@ -1555,6 +1729,8 @@ impl App {
         let mut choose = None;
         let mut toggle_block_all = None;
         let mut emergency = false;
+        let paused = self.firewall_page.file.paused.is_some();
+        let mut toggle_pause = None;
         card(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal(|ui| {
@@ -1570,10 +1746,41 @@ impl App {
                     {
                         emergency = true;
                     }
+                    let (label, tip) = if paused {
+                        (
+                            RichText::new("Resume firewall").color(ALLOW),
+                            "Put Wiresight's filters back in Windows, as your rules and mode \
+                             say.",
+                        )
+                    } else {
+                        (
+                            RichText::new("Pause firewall"),
+                            "Take every Wiresight filter out of Windows for now and keep the \
+                             rules, the mode and every setting. Resume brings them back.",
+                        )
+                    };
+                    if ui.button(label).on_hover_text(tip).clicked() {
+                        toggle_pause = Some(!paused);
+                    }
                 });
             });
+            if paused {
+                ui.add_space(4.0);
+                notice(ui, theme::WARNING, |ui| {
+                    ui.label(widgets::strong("The firewall is paused"));
+                    wrap(
+                        ui,
+                        widgets::small(
+                            "Wiresight's filters are out of Windows: nothing is blocked by \
+                             Wiresight, nobody is asked, and threat lists do not block. Your \
+                             rules and settings are kept. Windows Defender Firewall still \
+                             works as usual.",
+                        ),
+                    );
+                });
+            }
             ui.add_space(6.0);
-            ui.columns(3, |columns| {
+            ui.columns(4, |columns| {
                 let tile =
                     |ui: &mut Ui, selected: bool, color: Color32, title: &str, text: &str| {
                         let frame = Frame::new()
@@ -1620,6 +1827,16 @@ impl App {
                 }
                 if tile(
                     &mut columns[1],
+                    mode == Mode::Ask && block_all.is_none(),
+                    theme::ACCENT,
+                    "Ask to connect",
+                    "Like lockdown, and a new program that tries to go out brings up a \
+                     question: allow, block or local network only.",
+                ) {
+                    choose = Some(Mode::Ask);
+                }
+                if tile(
+                    &mut columns[2],
                     mode == Mode::Lockdown && block_all.is_none(),
                     theme::WARNING,
                     "Lockdown",
@@ -1638,7 +1855,7 @@ impl App {
                         .to_owned(),
                 };
                 if tile(
-                    &mut columns[2],
+                    &mut columns[3],
                     block_all.is_some(),
                     BLOCK,
                     if block_all.is_some() {
@@ -1668,6 +1885,17 @@ impl App {
         if emergency {
             self.firewall_page.confirm = Some(Confirm::Emergency);
         }
+        if let Some(on) = toggle_pause {
+            if let Some(fw) = self.firewall_handle() {
+                fw.set_paused(on);
+            }
+            self.firewall_page.loaded = None;
+            self.notify(if on {
+                "Firewall paused: Wiresight's filters are out of Windows"
+            } else {
+                "Firewall resumed"
+            });
+        }
         if let Some(on) = toggle_block_all {
             if let Some(fw) = self.firewall_handle() {
                 fw.set_block_all(on);
@@ -1682,6 +1910,8 @@ impl App {
         if let Some(new) = choose {
             if new == Mode::Lockdown && mode != Mode::Lockdown {
                 self.firewall_page.confirm = Some(Confirm::Lockdown);
+            } else if new == Mode::Ask && mode != Mode::Ask {
+                self.firewall_page.confirm = Some(Confirm::Ask);
             } else if let Some(fw) = self.firewall_handle() {
                 if block_all.is_some() {
                     fw.set_block_all(false);
@@ -1700,9 +1930,20 @@ impl App {
         let has_icons = self.has_icons;
         let page = &mut self.firewall_page;
         let mut add = false;
+        let mut program_settings = false;
         ui.horizontal(|ui| {
             if ui.button(widgets::strong("Add rule")).clicked() {
                 add = true;
+            }
+            if ui
+                .button("Program settings…")
+                .on_hover_text(
+                    "Choose a program's default action and whether it may reach the internet, \
+                     the local network or other programs on this PC.",
+                )
+                .clicked()
+            {
+                program_settings = true;
             }
             ui.add(
                 egui::TextEdit::singleline(&mut page.search)
@@ -1714,6 +1955,12 @@ impl App {
         if add {
             page.form = Some(Form::new());
         }
+        if program_settings {
+            self.firewall_program_open(Path::new(""));
+        }
+        ui.add_space(6.0);
+        self.firewall_rules_bulk_bar(ui);
+        let page = &mut self.firewall_page;
         ui.add_space(6.0);
 
         let needle = page.search.trim().to_lowercase();
@@ -1775,7 +2022,11 @@ impl App {
             .id_salt("firewall-rules")
             .vscroll(false)
             .cell_layout(Layout::left_to_right(Align::Center));
-        let mut table = table;
+        let mut selected = page.selected_rules.clone();
+        let shown: Vec<u64> = rows.iter().map(|r| r.id).collect();
+        let all = shown.iter().all(|id| selected.contains(id));
+        let any = shown.iter().any(|id| selected.contains(id));
+        let mut table = table.column(Column::exact(26.0));
         for col in RuleCol::ALL {
             table = table.column(if *col == RuleCol::Rule {
                 Column::remainder().at_least(220.0).clip(true)
@@ -1786,6 +2037,11 @@ impl App {
         table
             .column(Column::exact(140.0))
             .header(30.0, |mut header| {
+                header.col(|ui| match bulk::select_all(ui, all, any) {
+                    Some(true) => selected.extend(shown.iter().copied()),
+                    Some(false) => selected.retain(|id| !shown.contains(id)),
+                    None => {}
+                });
                 for &col in RuleCol::ALL {
                     header.col(|ui| widgets::sort_header(ui, col, &mut sort, has_icons));
                 }
@@ -1794,7 +2050,26 @@ impl App {
             .body(|body| {
                 body.rows(ROW_HEIGHT + 6.0, rows.len(), |mut row| {
                     let rule = rows[row.index()];
-                    let faded = !rule.enabled;
+                    row.col(|ui| {
+                        let mut on = selected.contains(&rule.id);
+                        if ui
+                            .checkbox(&mut on, "")
+                            .on_hover_text("Select for a bulk action")
+                            .changed()
+                        {
+                            if on {
+                                selected.insert(rule.id);
+                            } else {
+                                selected.remove(&rule.id);
+                            }
+                        }
+                    });
+                    let elsewhere = !rule.in_profile(Some(page.file.profiles.active));
+                    let waiting = rule
+                        .remote
+                        .as_ref()
+                        .and_then(|r| page.firewall.as_ref()?.place_problem(r));
+                    let faded = !rule.enabled || elsewhere || waiting.is_some();
                     let tint = |t: RichText| if faded { t.color(FAINT) } else { t };
                     row.col(|ui| {
                         let mut on = rule.enabled;
@@ -1816,8 +2091,27 @@ impl App {
                         if !rule.note.is_empty() {
                             tip.push_str(&format!("\nNote: {}", rule.note));
                         }
+                        let mut text = rule.summary();
+                        if let Some(why) = &waiting {
+                            text.push_str(" · not in force yet");
+                            tip.push_str(&format!("\nNot in force: {why}"));
+                        }
+                        if matches!(rule.origin, Origin::ProgramSetting(_)) {
+                            text.push_str(" · program setting");
+                        }
+                        if !rule.profiles.is_empty() {
+                            let names = networks::profile_names(&page.file.profiles, rule);
+                            text.push_str(&format!(" · {names} only"));
+                            if elsewhere {
+                                tip.push_str(&format!(
+                                    "\nNot in force: it belongs to {names}, and {} is the \
+                                     profile in force.",
+                                    page.file.profiles.name(page.file.profiles.active)
+                                ));
+                            }
+                        }
                         ui.add(
-                            egui::Label::new(tint(RichText::new(rule.summary())))
+                            egui::Label::new(tint(RichText::new(text)))
                                 .selectable(false)
                                 .truncate(),
                         )
@@ -1873,6 +2167,7 @@ impl App {
             });
         let page = &mut self.firewall_page;
         page.sort = sort;
+        page.selected_rules = selected;
         if let Some(rule) = edit {
             page.form = Some(Form::from_rule(&rule, true));
         }
@@ -1889,8 +2184,10 @@ impl App {
 
     fn firewall_blocked(&mut self, ui: &mut Ui) {
         let now = App::wall_clock();
+        self.firewall_blocked_bulk_bar(ui);
         let page = &self.firewall_page;
         let file = page.file.clone();
+        let mut selected = page.selected_blocked.clone();
         let mut blocked = page.blocked.clone();
         blocked.sort_by_key(|b| std::cmp::Reverse(b.last));
         let mut add: Option<Rule> = None;
@@ -2000,10 +2297,15 @@ impl App {
                 ui.label(widgets::muted("Nothing blocked yet."));
                 return;
             }
+            let all = blocked
+                .iter()
+                .all(|b| selected.iter().any(|s| s.same_group(b)));
+            let any = !selected.is_empty();
             TableBuilder::new(ui)
                 .id_salt("firewall-blocked")
                 .vscroll(false)
                 .cell_layout(Layout::left_to_right(Align::Center))
+                .column(Column::exact(26.0))
                 .column(
                     Column::initial(170.0)
                         .at_least(90.0)
@@ -2022,6 +2324,11 @@ impl App {
                 .column(Column::remainder().at_least(160.0).clip(true))
                 .column(Column::exact(150.0))
                 .header(28.0, |mut header| {
+                    header.col(|ui| match bulk::select_all(ui, all, any) {
+                        Some(true) => selected = blocked.clone(),
+                        Some(false) => selected.clear(),
+                        None => {}
+                    });
                     for heading in [
                         "Program",
                         "Address",
@@ -2039,6 +2346,21 @@ impl App {
                 .body(|body| {
                     body.rows(ROW_HEIGHT, blocked.len(), |mut row| {
                         let entry = &blocked[row.index()];
+                        row.col(|ui| {
+                            let was = selected.iter().any(|s| s.same_group(entry));
+                            let mut on = was;
+                            if ui
+                                .checkbox(&mut on, "")
+                                .on_hover_text("Select for a bulk action")
+                                .changed()
+                            {
+                                if on {
+                                    selected.push(entry.clone());
+                                } else {
+                                    selected.retain(|s| !s.same_group(entry));
+                                }
+                            }
+                        });
                         row.col(|ui| {
                             let label =
                                 ui.add(egui::Label::new(entry.name()).selectable(false).truncate());
@@ -2123,6 +2445,7 @@ impl App {
                 });
         });
 
+        self.firewall_page.selected_blocked = selected;
         if let Some(rule) = add {
             self.firewall_add(rule, true);
         }
@@ -2502,7 +2825,11 @@ impl App {
             "The hosts file can send a website's name to a different address. Malware sometimes \
              changes it. Wiresight only reads it, once a minute; it never changes it.",
         );
-        ui.add_space(4.0);
+        self.firewall_ask_settings(ui);
+        self.firewall_cleanup_settings(ui);
+        self.firewall_transfer_settings(ui);
+        ui.add_space(10.0);
+        ui.label(widgets::strong("Emergency stop"));
         if ui
             .button(RichText::new("Remove all Wiresight rules from Windows").color(BLOCK))
             .clicked()
@@ -2612,14 +2939,48 @@ fn form_fields(ui: &mut Ui, form: &mut Form, snapshot: &Snapshot, now: u64) {
                 ui.label(widgets::muted("Address"));
                 ui.add(
                     egui::TextEdit::singleline(&mut form.address)
-                        .hint_text("1.2.3.4, 10.0.0.0/8, 1.2.3.4-1.2.3.50 or local network")
+                        .hint_text("1.2.3.4, 10.0.0.0/8, local network, country RU, AS13335…")
                         .desired_width(300.0),
                 )
                 .on_hover_text(
-                    "\"local network\" means every private and link-local address: your router, \
-                     printers, NAS and other PCs at home or work, but not the internet.",
+                    "An address (1.2.3.4), a network (10.0.0.0/8) or a range \
+                     (1.2.3.4-1.2.3.50).\n\
+                     \"local network\": your router, printers, NAS and other PCs at home or \
+                     work. \"internet\": everything else. \"this PC\": connections that never \
+                     leave this PC.\n\
+                     \"country RU\", \"continent EU\" or \"AS13335\" (a network owner): from the \
+                     address databases under Settings › Address lookup.\n\
+                     A host name: example.com, .example.com (with its subdomains) or \
+                     *.example.com.",
                 );
                 ui.end_row();
+                if let Ok(remote) = Remote::parse(&form.address)
+                    && remote.needs_expansion()
+                {
+                    ui.label("");
+                    ui.add(
+                        egui::Label::new(widgets::small(match remote {
+                            Remote::Domain(_) => {
+                                "Host names are matched through Windows' DNS cache, refreshed \
+                                 every minute: the rule covers the addresses this PC has looked \
+                                 the name up to. The first connection after a new lookup may get \
+                                 through, and a program that finds addresses another way is not \
+                                 covered."
+                            }
+                            Remote::Asn(_) => {
+                                "Uses the network owner database (Settings › Address lookup). \
+                                 Without it the rule is saved but not in force."
+                            }
+                            _ => {
+                                "Uses the location database (Settings › Address lookup). \
+                                 Without it the rule is saved but not in force. Locations of \
+                                 addresses are estimates."
+                            }
+                        }))
+                        .wrap(),
+                    );
+                    ui.end_row();
+                }
             }
             if form.what == What::Port {
                 ui.label(widgets::muted("Port"));
@@ -2754,6 +3115,9 @@ mod tests {
             boot: None,
             threats: None,
             malware_ports: false,
+            profile: None,
+            expanded: None,
+            paused: false,
         };
         let attempt = |ip: &str| Attempt {
             program: Some(program.as_path()),

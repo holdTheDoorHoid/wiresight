@@ -18,17 +18,23 @@
 //! - [`ranges`]: address sets as merged ranges.
 //! - [`tamper`]: noticing changes to the hosts file and the rules file.
 
+pub mod ask;
+pub mod cleanup;
 mod engine;
 pub mod feeds;
 pub mod learn;
 pub mod log;
+pub mod netprofile;
+pub mod places;
 pub mod plan;
 pub mod profiles;
+pub mod program;
 pub mod ranges;
 pub mod reconcile;
 pub mod rule;
 pub mod store;
 pub mod tamper;
+pub mod transfer;
 
 use serde::{Deserialize, Serialize};
 
@@ -38,8 +44,8 @@ pub use log::{BlockLog, Blocked};
 pub use plan::{Builtin, Builtins, Cause, Mode};
 pub use ranges::RangeSet;
 pub use rule::{
-    Action, Attempt, Direction, Lifetime, Origin, PortRange, Protocol, Remote, Rule,
-    SYSTEM_PROGRAM, Scope,
+    Action, Attempt, Direction, Lifetime, Origin, PortRange, ProgramSetting, Protocol, Remote,
+    Rule, SYSTEM_PROGRAM, Scope,
 };
 pub use store::{BlockAll, Learning, RuleFile};
 
@@ -51,16 +57,33 @@ pub enum StartMode {
     Keep,
     Normal,
     Lockdown,
+    Ask,
 }
 
 impl StartMode {
-    pub const ALL: [StartMode; 3] = [StartMode::Keep, StartMode::Normal, StartMode::Lockdown];
+    pub const ALL: [StartMode; 4] = [
+        StartMode::Keep,
+        StartMode::Normal,
+        StartMode::Ask,
+        StartMode::Lockdown,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             StartMode::Keep => "Keep the mode from last time",
             StartMode::Normal => "Normal: allow unless a rule blocks",
+            StartMode::Ask => "Ask to connect: hold new programs back and ask me",
             StartMode::Lockdown => "Lockdown: block going out unless a rule allows",
+        }
+    }
+
+    /// The mode to switch to, or `None` to keep the last one.
+    pub fn mode(self) -> Option<Mode> {
+        match self {
+            StartMode::Keep => None,
+            StartMode::Normal => Some(Mode::Normal),
+            StartMode::Ask => Some(Mode::Ask),
+            StartMode::Lockdown => Some(Mode::Lockdown),
         }
     }
 }
@@ -94,6 +117,16 @@ pub struct Config {
     /// Learning mode: how long, in minutes, and whether lockdown follows.
     pub learn_minutes: u32,
     pub learn_then_lockdown: bool,
+    /// Ask to connect: seconds a question waits for an answer; after that
+    /// the program stays blocked, without a rule.
+    pub ask_timeout_secs: u32,
+    /// Screen corner for the questions.
+    pub ask_corner: crate::alerting::Corner,
+    /// Remove rules for programs whose file is gone.
+    pub cleanup_missing: bool,
+    /// Remove rules for programs not seen for `cleanup_days` days.
+    pub cleanup_unseen: bool,
+    pub cleanup_days: u32,
 }
 
 impl Default for Config {
@@ -112,6 +145,11 @@ impl Default for Config {
             guard_rules_file: true,
             learn_minutes: 60,
             learn_then_lockdown: true,
+            ask_timeout_secs: 60,
+            ask_corner: crate::alerting::Corner::TopRight,
+            cleanup_missing: true,
+            cleanup_unseen: false,
+            cleanup_days: 30,
         }
     }
 }

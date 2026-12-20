@@ -44,13 +44,13 @@ Status key:
 | Feature (tier) | Wiresight | Notes |
 | --- | --- | --- |
 | Click to block (Premium) | Have | Normal mode plus right-click Block anywhere. |
-| Ask to connect (Premium) | Built | A pop-up asks Allow, Block or Local network only when a new program connects; times out to the mode's default. |
+| Ask to connect (Premium) | Built | A card asks Allow, Block, Local network only or Later when a program without a rule connects; unanswered, the program stays blocked without a rule. |
 | Lockdown / Block all (Premium) | Have | Both, with safe Windows exceptions. |
 | Firewall profiles: home, work, public (Premium) | Built | Rule sets per profile, switched by hand or automatically by network. |
 | Separate inbound and outbound control per app (Premium) | Have | Rule direction: out, in or both. |
-| Bulk select and apply (Free) | Built | |
-| Automatic cleanup of rules for uninstalled or inactive apps (Free) | Built | |
-| Turn firewall control off and back on, keeping rules (Free) | Built | |
+| Bulk select and apply (Free) | Built | Rule list: allow, block, set duration, delete. Blocked list: allow, block programs, remove. |
+| Automatic cleanup of rules for uninstalled or inactive apps (Free) | Built | Deleted programs on by default; unused for N days off by default. |
+| Turn firewall control off and back on, keeping rules (Free) | Built | Pause firewall: every Wiresight filter out of Windows until resumed. |
 | VirusTotal on the firewall list (Free) | Have | |
 | Suspicious hosts list (Free) | Have | Five threat lists, opt-in, plus a local custom list. |
 
@@ -110,7 +110,7 @@ Status key:
 | Force block internet, LAN, localhost, incoming per app (Free) | Built | Per-program switches that become rules. |
 | Force block P2P (connections without a DNS name) (Free) | Partial | Shown as a warning sign; not enforced, because Windows does not tell a firewall which name a connection used. |
 | Rules by address, network, scope, port, protocol (Free) | Have | |
-| Rules by domain, with wildcards (Free) | Built | Names are matched through this PC's DNS cache and kept up to date. |
+| Rules by domain, with wildcards (Free) | Built | Names are matched through this PC's DNS cache, read every minute; only addresses the cache has seen are covered. |
 | Rules by country, continent and AS number (Free) | Built | Expanded to address ranges from the address databases. |
 | Rules by filter list (Free) | Have | Threat lists, per list. |
 | Filter lists: ads, trackers, telemetry, malware, phishing (Free) | Partial | Address lists can block; name lists mark and alert. Blocking by name needs a DNS resolver in Wiresight; see below. |
@@ -120,7 +120,7 @@ Status key:
 | CNAME and rebinding checks, block secure-DNS bypass | Not planned | Needs Wiresight to be the system's DNS resolver. |
 | Prompt timeout (Free) | Built | |
 | Desktop notifications (Free) | Have | |
-| Export and import of settings and rules (Free) | Built | |
+| Export and import of settings and rules (Free) | Built | JSON file; import previews, and replacing needs confirming. |
 | Network rating by environment (Free) | Built | As firewall profiles switched by network. |
 | Local API, API keys, Prometheus metrics | Not planned | Wiresight opens no ports; the command line has `--json`. |
 | SPN, split tunnelling (Pro) | Not planned | A paid anonymising network, not a monitor or firewall. |

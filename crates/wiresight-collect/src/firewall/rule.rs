@@ -97,7 +97,7 @@ impl Protocol {
 }
 
 /// The other end of a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Remote {
     Address(IpAddr),
     /// A network in CIDR form, such as 10.0.0.0/8.
@@ -113,6 +113,90 @@ pub enum Remote {
     /// Anything on the local network: the private address ranges, link-local
     /// addresses and local multicast and broadcast ([`LOCAL_NETWORKS`]).
     LocalNetwork,
+    /// Everything that is neither the local network nor this PC.
+    Internet,
+    /// This PC itself: connections that never leave it (loopback), such as
+    /// to 127.0.0.1 or to a program listening on this PC.
+    ThisPc,
+    /// A country, by its two-letter code ("RU"), from the location
+    /// database. Expanded to address ranges before use.
+    Country(String),
+    /// A continent, by its two-letter code ("EU"), from the location
+    /// database.
+    Continent(String),
+    /// An autonomous system (a network owner), from the network owner
+    /// database.
+    Asn(u32),
+    /// Host names: `example.com` exactly, `.example.com` for it and every
+    /// subdomain, `*` for any run of characters. Matched through the
+    /// names in Windows' DNS cache, so only addresses this PC has looked
+    /// up are covered.
+    Domain(String),
+}
+
+/// The continents and their codes, as the location database has them.
+pub const CONTINENTS: [(&str, &str); 7] = [
+    ("AF", "Africa"),
+    ("AN", "Antarctica"),
+    ("AS", "Asia"),
+    ("EU", "Europe"),
+    ("NA", "North America"),
+    ("OC", "Oceania"),
+    ("SA", "South America"),
+];
+
+/// Longest host-name pattern.
+pub const MAX_DOMAIN: usize = 253;
+
+/// Whether the host `name` matches the domain `pattern` (see
+/// [`Remote::Domain`]). Case is ignored; a final dot is ignored.
+pub fn domain_matches(pattern: &str, name: &str) -> bool {
+    let name = name.trim_end_matches('.').to_ascii_lowercase();
+    let pattern = pattern.trim_end_matches('.').to_ascii_lowercase();
+    if let Some(base) = pattern.strip_prefix('.') {
+        return name == base || name.ends_with(&pattern);
+    }
+    if !pattern.contains('*') {
+        return name == pattern;
+    }
+    // Glob with '*' only: match pieces in order.
+    let parts: Vec<&str> = pattern.split('*').collect();
+    let mut rest = name.as_str();
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0 {
+            let Some(r) = rest.strip_prefix(part) else {
+                return false;
+            };
+            rest = r;
+        } else if i == parts.len() - 1 {
+            return rest.ends_with(part);
+        } else if let Some(at) = rest.find(part) {
+            rest = &rest[at + part.len()..];
+        } else {
+            return false;
+        }
+    }
+    rest.is_empty()
+}
+
+fn clean_domain_pattern(text: &str) -> Result<String, String> {
+    let pattern = text.trim().trim_end_matches('.').to_ascii_lowercase();
+    if pattern.is_empty() || pattern == "." || pattern.chars().all(|c| c == '*' || c == '.') {
+        return Err("Give a host name, such as example.com or .example.com".into());
+    }
+    if pattern.len() > MAX_DOMAIN {
+        return Err("The host name is too long".into());
+    }
+    if !pattern
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '*' | '_'))
+    {
+        return Err(format!(
+            "\"{}\" is not a host name (letters, digits, -, . and * only)",
+            text.trim()
+        ));
+    }
+    Ok(pattern)
 }
 
 /// What "the local network" covers, IPv4 and IPv6. Private ranges are the
@@ -142,6 +226,67 @@ pub fn local_networks() -> Vec<(IpAddr, u8)> {
 
 /// Words accepted for [`Remote::LocalNetwork`] when typing an address.
 const LOCAL_WORDS: [&str; 4] = ["local network", "lan", "local", "localnetwork"];
+/// Words accepted for [`Remote::Internet`].
+const INTERNET_WORDS: [&str; 3] = ["internet", "the internet", "wan"];
+/// Words accepted for [`Remote::ThisPc`].
+const THIS_PC_WORDS: [&str; 4] = ["this pc", "this computer", "loopback", "localhost"];
+
+/// Addresses that stay on this PC, besides [`LOCAL_NETWORKS`]: loopback
+/// and "this network" (0.0.0.0/8, ::/128).
+const THIS_PC_NETWORKS: [(&str, u8); 4] =
+    [("127.0.0.0", 8), ("0.0.0.0", 8), ("::1", 128), ("::", 128)];
+
+/// The internet as inclusive address ranges: everything but
+/// [`LOCAL_NETWORKS`] and [`THIS_PC_NETWORKS`], for IPv4 (`v6` false) or
+/// IPv6. IPv4-mapped IPv6 addresses are left to the IPv4 ranges.
+pub fn internet_ranges(v6: bool) -> Vec<(IpAddr, IpAddr)> {
+    let max: u128 = if v6 { u128::MAX } else { u128::from(u32::MAX) };
+    let bits = if v6 { 128 } else { 32 };
+    let mut taken: Vec<(u128, u128)> = LOCAL_NETWORKS
+        .iter()
+        .chain(THIS_PC_NETWORKS.iter())
+        .filter_map(|(addr, prefix)| addr.parse::<IpAddr>().ok().map(|a| (a, *prefix)))
+        .filter(|(a, _)| a.is_ipv6() == v6)
+        .map(|(a, prefix)| {
+            let start = as_number(a);
+            let size = if prefix == 0 {
+                max
+            } else {
+                (1u128 << (bits - u32::from(prefix))) - 1
+            };
+            (start, start.saturating_add(size).min(max))
+        })
+        .collect();
+    if v6 {
+        // ::ffff:0:0/96 is IPv4 written as IPv6.
+        taken.push((0xffff_0000_0000, 0xffff_ffff_ffff));
+    }
+    taken.sort_unstable();
+    let mut out = Vec::new();
+    let mut next = 0u128;
+    let mut done = false;
+    for (start, end) in taken {
+        if start > next {
+            out.push((next, start - 1));
+        }
+        if end == max {
+            done = true;
+            break;
+        }
+        next = next.max(end + 1);
+    }
+    if !done {
+        out.push((next, max));
+    }
+    let ip = |n: u128| -> IpAddr {
+        if v6 {
+            IpAddr::V6(n.into())
+        } else {
+            IpAddr::V4(u32::try_from(n).unwrap_or(u32::MAX).into())
+        }
+    };
+    out.into_iter().map(|(a, b)| (ip(a), ip(b))).collect()
+}
 
 fn mask_v4(addr: u32, prefix: u8) -> u32 {
     if prefix == 0 {
@@ -176,6 +321,55 @@ impl Remote {
         }
         if LOCAL_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
             return Ok(Remote::LocalNetwork);
+        }
+        if INTERNET_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
+            return Ok(Remote::Internet);
+        }
+        if THIS_PC_WORDS.iter().any(|w| text.eq_ignore_ascii_case(w)) {
+            return Ok(Remote::ThisPc);
+        }
+        let lower = text.to_ascii_lowercase();
+        if let Some(code) = lower.strip_prefix("country ") {
+            let code = code.trim().to_ascii_uppercase();
+            if code.len() != 2 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
+                return Err("Give a two-letter country code, such as \"country RU\"".into());
+            }
+            return Ok(Remote::Country(code));
+        }
+        if let Some(code) = lower.strip_prefix("continent ") {
+            let code = code.trim();
+            return CONTINENTS
+                .iter()
+                .find(|(c, name)| c.eq_ignore_ascii_case(code) || name.eq_ignore_ascii_case(code))
+                .map(|(c, _)| Remote::Continent((*c).to_owned()))
+                .ok_or_else(|| {
+                    "Give a continent code: AF, AN, AS, EU, NA, OC or SA, such as \
+                     \"continent EU\""
+                        .into()
+                });
+        }
+        if let Some(number) = lower.strip_prefix("as") {
+            let number = number.trim();
+            if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) {
+                return number
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .map(Remote::Asn)
+                    .ok_or_else(|| "That AS number is out of range".into());
+            }
+        }
+        if let Some(name) = lower.strip_prefix("domain ") {
+            return clean_domain_pattern(name).map(Remote::Domain);
+        }
+        let looks_like_host = text.parse::<IpAddr>().is_err()
+            && !text.contains('/')
+            && !text.contains(':')
+            && (text.contains('*')
+                || text.starts_with('.')
+                || text.bytes().any(|b| b.is_ascii_alphabetic()) && text.contains('.'));
+        if looks_like_host {
+            return clean_domain_pattern(text).map(Remote::Domain);
         }
         let ip = |s: &str| -> Result<IpAddr, String> {
             s.trim()
@@ -231,8 +425,23 @@ impl Remote {
                     &[false]
                 }
             }
-            Remote::LocalNetwork => &[false, true],
+            Remote::LocalNetwork
+            | Remote::Internet
+            | Remote::ThisPc
+            | Remote::Country(_)
+            | Remote::Continent(_)
+            | Remote::Asn(_)
+            | Remote::Domain(_) => &[false, true],
         }
+    }
+
+    /// Whether the remote must be turned into address ranges (from the
+    /// location databases or the DNS cache) before it can be used.
+    pub fn needs_expansion(&self) -> bool {
+        matches!(
+            self,
+            Remote::Country(_) | Remote::Continent(_) | Remote::Asn(_) | Remote::Domain(_)
+        )
     }
 
     /// True if the remote is IPv6 only.
@@ -240,6 +449,8 @@ impl Remote {
         self.families() == [true]
     }
 
+    /// Whether `ip` is in the remote. Remotes that need expansion contain
+    /// nothing here; see `plan::Expansions`.
     pub fn contains(&self, ip: IpAddr) -> bool {
         // Compare IPv4-mapped IPv6 addresses as IPv4.
         let ip = match ip {
@@ -247,9 +458,18 @@ impl Remote {
             v4 => v4,
         };
         match *self {
+            Remote::Country(_) | Remote::Continent(_) | Remote::Asn(_) | Remote::Domain(_) => false,
             Remote::LocalNetwork => local_networks()
                 .into_iter()
                 .any(|(addr, prefix)| Remote::Network { addr, prefix }.contains(ip)),
+            Remote::ThisPc => ip.is_loopback() || ip.is_unspecified(),
+            Remote::Internet => {
+                !Remote::LocalNetwork.contains(ip)
+                    && !THIS_PC_NETWORKS
+                        .iter()
+                        .filter_map(|(a, p)| a.parse::<IpAddr>().ok().map(|a| (a, *p)))
+                        .any(|(addr, prefix)| Remote::Network { addr, prefix }.contains(ip))
+            }
             Remote::Address(a) => a == ip,
             Remote::Network { addr, prefix } => match (addr, ip) {
                 (IpAddr::V4(n), IpAddr::V4(x)) => mask_v4(u32::from(x), prefix) == u32::from(n),
@@ -270,6 +490,18 @@ impl Remote {
             Remote::Network { addr, prefix } => format!("{addr}/{prefix}"),
             Remote::Range { first, last } => format!("{first}-{last}"),
             Remote::LocalNetwork => "local network".to_owned(),
+            Remote::Internet => "internet".to_owned(),
+            Remote::ThisPc => "this PC".to_owned(),
+            Remote::Country(c) => format!("country {c}"),
+            Remote::Continent(c) => format!("continent {c}"),
+            Remote::Asn(n) => format!("AS{n}"),
+            Remote::Domain(d) => {
+                if d.starts_with('.') || d.contains('*') || d.contains('-') {
+                    d.clone()
+                } else {
+                    format!("domain {d}")
+                }
+            }
         }
     }
 
@@ -281,6 +513,18 @@ impl Remote {
             Remote::Network { addr, prefix } => format!("the network {addr}/{prefix}"),
             Remote::Range { first, last } => format!("addresses {first} to {last}"),
             Remote::LocalNetwork => "the local network".to_owned(),
+            Remote::Internet => "the internet".to_owned(),
+            Remote::ThisPc => "this PC itself".to_owned(),
+            Remote::Country(c) => format!("country {c}"),
+            Remote::Continent(c) => CONTINENTS
+                .iter()
+                .find(|(code, _)| code == c)
+                .map_or_else(|| format!("continent {c}"), |(_, name)| (*name).to_owned()),
+            Remote::Asn(n) => format!("network AS{n}"),
+            Remote::Domain(d) => match d.strip_prefix('.') {
+                Some(base) => format!("{base} and its subdomains"),
+                None => d.clone(),
+            },
         }
     }
 }
@@ -423,6 +667,9 @@ pub enum Origin {
     Learned,
     /// Added from an application profile; holds the profile's ID.
     Profile(String),
+    /// Made from a program's settings panel; changing the settings
+    /// replaces these rules.
+    ProgramSetting(ProgramSetting),
 }
 
 impl Origin {
@@ -431,6 +678,36 @@ impl Origin {
             Origin::User => "Made by you",
             Origin::Learned => "Learned",
             Origin::Profile(_) => "From a profile",
+            Origin::ProgramSetting(_) => "Program setting",
+        }
+    }
+}
+
+/// One switch of a program's settings panel, which a rule stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProgramSetting {
+    /// Default action: allow going out.
+    DefaultAllow,
+    /// Default action: block, both ways.
+    DefaultBlock,
+    /// Default action: block going out and ask.
+    DefaultAsk,
+    BlockInternet,
+    BlockLocal,
+    BlockThisPc,
+    BlockIncoming,
+}
+
+impl ProgramSetting {
+    pub fn label(self) -> &'static str {
+        match self {
+            ProgramSetting::DefaultAllow => "Default: allow",
+            ProgramSetting::DefaultBlock => "Default: block",
+            ProgramSetting::DefaultAsk => "Default: ask",
+            ProgramSetting::BlockInternet => "Block internet",
+            ProgramSetting::BlockLocal => "Block local network",
+            ProgramSetting::BlockThisPc => "Block this PC",
+            ProgramSetting::BlockIncoming => "Block incoming",
         }
     }
 }
@@ -455,6 +732,8 @@ pub struct Rule {
     /// Unix time the rule was made.
     pub created: u64,
     pub origin: Origin,
+    /// Firewall profiles the rule belongs to; empty means every profile.
+    pub profiles: super::netprofile::ProfileSet,
 }
 
 impl Default for Rule {
@@ -473,6 +752,7 @@ impl Default for Rule {
             note: String::new(),
             created: 0,
             origin: Origin::User,
+            profiles: Default::default(),
         }
     }
 }
@@ -522,6 +802,12 @@ pub struct Attempt<'a> {
 impl Rule {
     pub fn program_name(&self) -> Option<String> {
         self.program.as_deref().map(program_name)
+    }
+
+    /// Whether the rule belongs to profile `profile` (`None`: profiles are
+    /// not considered).
+    pub fn in_profile(&self, profile: Option<u32>) -> bool {
+        self.profiles.is_empty() || profile.is_none_or(|p| self.profiles.contains(p))
     }
 
     pub fn scope(&self) -> Scope {
@@ -603,6 +889,16 @@ impl Rule {
 
     /// Whether the rule applies to `attempt`.
     pub fn matches(&self, attempt: &Attempt) -> bool {
+        self.matches_except_remote(attempt)
+            && self
+                .remote
+                .as_ref()
+                .is_none_or(|r| attempt.remote.is_some_and(|ip| r.contains(ip)))
+    }
+
+    /// Whether the rule applies to `attempt`, leaving the remote address
+    /// aside.
+    pub fn matches_except_remote(&self, attempt: &Attempt) -> bool {
         let direction = if attempt.outbound {
             self.direction.outbound()
         } else {
@@ -613,9 +909,6 @@ impl Rule {
                 .program
                 .as_deref()
                 .is_none_or(|p| attempt.program.is_some_and(|a| same_program(p, a)))
-            && self
-                .remote
-                .is_none_or(|r| attempt.remote.is_some_and(|ip| r.contains(ip)))
             && (self.remote_ports.is_empty()
                 || self
                     .remote_ports
@@ -782,7 +1075,10 @@ mod tests {
         );
         assert!(Remote::parse("1.2.3.4/33").is_err());
         assert!(Remote::parse("1.2.3.4-::1").is_err());
-        assert!(Remote::parse("example.com").is_err());
+        assert_eq!(
+            Remote::parse("example.com"),
+            Ok(Remote::Domain("example.com".into()))
+        );
         assert!(Remote::parse("").is_err());
     }
 
@@ -833,7 +1129,7 @@ mod tests {
         }
         assert_eq!(lan.families(), &[false, true]);
         assert!(!lan.is_v6());
-        assert_eq!(Remote::parse(&lan.text()), Ok(lan));
+        assert_eq!(Remote::parse(&lan.text()), Ok(lan.clone()));
         let rule = Rule {
             action: Action::Allow,
             program: Some(chrome()),

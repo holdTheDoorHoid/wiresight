@@ -71,7 +71,21 @@ commit, what you did, and what happened.
   atomically and replace the old copy only once they parse. Blocking turns
   at most 40,000 merged ranges into filters in Wiresight's sublayer, and
   user exceptions are subtracted first. Host-name lists only mark and
-  alert.
+  alert. *Your own list* is a local file, off by default, read with the
+  same caps (16 MB, 200,000 entries) and never fetched from anywhere.
+- **Firewall imports are checked before use.** An import file must carry
+  Wiresight's format tag and a known version, is at most 8 MB, and every
+  rule is checked as if typed in; temporary rules are dropped. The result
+  is previewed against the current rules, replacing needs a confirmation,
+  imported settings are used only when ticked, and the preview warns if
+  they would turn on threat-list downloads. Export never overwrites a file
+  that is not a Wiresight export.
+- **Profiles and rule cleanup stay local.** The current network is
+  recognised from the adapter's network name and the router's hardware
+  address, both read from Windows; nothing is sent. Automatic cleanup only
+  removes "for good" program rules, never rules for Windows' own programs
+  or for programs on a drive that is not connected, and keeps a log of the
+  last 100 removals.
 - **Host names send nothing by default.** They are read from the Windows DNS
   cache through WMI on the local machine. Reverse DNS lookups are a separate
   opt-in setting and are spaced out.
@@ -113,6 +127,12 @@ commit, what you did, and what happened.
 - Tamper checks run only while Wiresight runs, and a program running as
   administrator can defeat them. Learning mode allows whatever goes online
   while it runs, including malware already on the PC.
+- *Pause firewall* and its state are kept in the rules file; while paused,
+  nothing is blocked by Wiresight, including threat lists, until resumed.
+- Ask to connect only asks while Wiresight runs; while it is closed, new
+  programs simply stay blocked. Host-name rules cover only addresses the
+  Windows DNS cache has seen, so a program that resolves names itself can
+  reach a host-name-blocked site at an address the cache never held.
 - Threat lists are only as good as their publishers. A wrong or compromised
   list can block or flag harmless addresses (never private ones).
 - Release binaries are not code-signed yet, so Windows SmartScreen will warn
